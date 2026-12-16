@@ -3,6 +3,7 @@ package lib
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,7 +20,7 @@ func Execute(ctx context.Context, opts *pkg.Options) error {
 		return fmt.Errorf("no targets to test")
 	}
 
-	pkg.PrintInfo("Testing %d target(s) with %s", len(targets), opts.Technique)
+	pkg.PrintInfo("Testing %d target(s) with %s", len(targets), strings.Join(opts.Techniques, ","))
 	pkg.PrintInfo("Verdicts: VUL vulnerable, SUS suspicious, INC inconclusive, SKP skipped")
 	timeout := time.Duration(opts.Timeout) * time.Second
 

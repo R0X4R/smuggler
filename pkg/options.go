@@ -100,6 +100,7 @@ func ParseOptions() (*Options, error) {
 		return nil, fmt.Errorf("-send, -h2, and -csd need a raw request file passed with -r")
 	}
 
+	var cleanHeaders goflags.StringSlice
 	for _, h := range opts.Headers {
 		if strings.ContainsAny(h, "\r\n") {
 			return nil, fmt.Errorf("header must be a single line: %q", h)
@@ -107,7 +108,16 @@ func ParseOptions() (*Options, error) {
 		if !strings.Contains(h, ":") {
 			return nil, fmt.Errorf("header is missing a colon: %q", h)
 		}
+		name, value, _ := strings.Cut(h, ":")
+		if strings.EqualFold(strings.TrimSpace(name), "host") {
+			if opts.Host == "" {
+				opts.Host = strings.TrimSpace(value)
+			}
+			continue
+		}
+		cleanHeaders = append(cleanHeaders, h)
 	}
+	opts.Headers = cleanHeaders
 
 	techniques, err := parseTechniques(opts.Technique)
 	if err != nil {

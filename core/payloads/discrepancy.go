@@ -2,6 +2,7 @@ package payloads
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/R0X4R/smuggler/pkg"
 )
@@ -24,9 +25,15 @@ func Masks(host string) []Mask {
 
 // MaskedGet builds a GET whose Host line is replaced by one mask.
 func MaskedGet(t *pkg.Target, line string, headers []string) []byte {
-	out := fmt.Sprintf("GET %s HTTP/1.1\r\n%s\r\nUser-Agent: %s\r\n", t.Path, line, pkg.RandomUserAgent())
-	for _, h := range headers {
-		out += h + "\r\n"
+	var b strings.Builder
+	fmt.Fprintf(&b, "GET %s HTTP/1.1\r\n%s\r\n", t.Path, line)
+	if !hasHeader(headers, "User-Agent") {
+		fmt.Fprintf(&b, "User-Agent: %s\r\n", pkg.RandomUserAgent())
 	}
-	return []byte(out + "Connection: keep-alive\r\n\r\n")
+	for _, h := range headers {
+		b.WriteString(h)
+		b.WriteString("\r\n")
+	}
+	b.WriteString("Connection: keep-alive\r\n\r\n")
+	return []byte(b.String())
 }

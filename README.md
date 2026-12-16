@@ -89,7 +89,7 @@ Flags:
 - Positional URLs also work, but flag parsing stops at the first one, so `-u` is safer.
 - `-path` override the request path for every probe.
 - `-host` override the Host header, handy for vhost targets and internal IPs.
-- `-H, -header` extra header in `Name: Value` form. Repeat it for more than one. These win over a header with the same name from `-r`.
+- `-H, -header` extra header in `Name: Value` form. Repeat it for more than one. These win over a header with the same name from `-r`. A `Host` header passed here is treated like `-host` so every probe still gets exactly one Host line.
 - `-timeout` per-request network timeout in seconds, default 5.
 - `-t, -threads` concurrent targets, default 10.
 - `-technique` comma list of `CL.TE`, `TE.CL`, `TE.TE`, `CL.0`, `0.CL`, `PAUSE`, `DISCREPANCY`, `H2.CL`, `H2.TE`, `H2.CRLF`. Defaults to the first four plus DISCREPANCY. The H2 probes are opt-in because they only make sense when the target speaks HTTP/2.

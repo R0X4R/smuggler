@@ -102,10 +102,12 @@ type RawMessage struct {
 func ParseRawMessage(data []byte) (*RawMessage, error) {
 	text := string(data)
 	head, body := text, []byte(nil)
-	if i := strings.Index(text, "\r\n\r\n"); i >= 0 {
-		head, body = text[:i], []byte(text[i+4:])
-	} else if i := strings.Index(text, "\n\n"); i >= 0 {
-		head, body = text[:i], []byte(text[i+2:])
+	iCRLF, iLF := strings.Index(text, "\r\n\r\n"), strings.Index(text, "\n\n")
+	switch {
+	case iCRLF >= 0 && (iLF < 0 || iCRLF <= iLF):
+		head, body = text[:iCRLF], []byte(text[iCRLF+4:])
+	case iLF >= 0:
+		head, body = text[:iLF], []byte(text[iLF+2:])
 	}
 	head = strings.ReplaceAll(head, "\r\n", "\n")
 	head = strings.TrimLeft(head, "\n")

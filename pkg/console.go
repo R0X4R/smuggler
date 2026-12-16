@@ -104,7 +104,12 @@ func PrintError(format string, args ...any) {
 	defer outMu.Unlock()
 	symbol := fmt.Sprintf("[%s]", color.RedString("ERR"))
 	msg := fmt.Sprintf(format, args...)
-	fmt.Fprintf(outWriter, "%s %s\n", symbol, msg)
+	writer := outWriter
+	// Keep JSON lines clean by sending errors to stderr when JSON output is on.
+	if jsonOutput {
+		writer = os.Stderr
+	}
+	fmt.Fprintf(writer, "%s %s\n", symbol, msg)
 }
 
 // LogFinding records one detection result to console and optional output file.

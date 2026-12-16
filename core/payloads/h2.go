@@ -34,7 +34,7 @@ func forwardable(headers []string) []pkg.Header {
 }
 
 func smuggledGet(host, path string) []byte {
-	return []byte(fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nX-Ignore: X\r\n\r\n", path, host))
+	return fmt.Appendf(nil, "GET %s HTTP/1.1\r\nHost: %s\r\nX-Ignore: X\r\n\r\n", path, host)
 }
 
 // H2CL builds the H2.CL probe: a zero Content-Length with a request in DATA.

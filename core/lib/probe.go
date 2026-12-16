@@ -6,15 +6,12 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/R0X4R/smuggler/pkg"
 )
-
-var statusRe = regexp.MustCompile(`HTTP/1\.[01] (\d{3})`)
 
 // ParseTarget accepts a bare host, host/path, or full URL.
 func ParseTarget(raw string) (*pkg.Target, error) {
@@ -51,10 +48,9 @@ func ParseTarget(raw string) (*pkg.Target, error) {
 	}
 
 	t.Host, t.Port, t.TLS = u.Hostname(), port, t.Scheme == "https"
-	if (t.Scheme == "http" && port == "80") || (t.Scheme == "https" && port == "443") {
-		t.HostHeader = t.Host
-	} else {
-		t.HostHeader = fmt.Sprintf("%s:%s", t.Host, port)
+	t.HostHeader = t.Host
+	if !((t.Scheme == "http" && port == "80") || (t.Scheme == "https" && port == "443")) {
+		t.HostHeader = net.JoinHostPort(t.Host, port)
 	}
 	return t, nil
 }
@@ -173,16 +169,123 @@ func (c *Conn) ExchangePaused(head, body []byte, pause, timeout time.Duration) (
 	return buf, time.Since(start), false, nil
 }
 
-// StatusCodes returns every status code found in a stream.
+// StatusCodes walks the response stream and returns real final status codes.
 func StatusCodes(b []byte) []int {
-	ms := statusRe.FindAllSubmatch(b, -1)
-	out := make([]int, 0, len(ms))
-	for _, m := range ms {
-		if n, err := strconv.Atoi(string(m[1])); err == nil {
-			out = append(out, n)
+	var out []int
+	for len(b) >= 12 {
+		b = bytes.TrimLeft(b, "\r\n")
+		if !bytes.HasPrefix(b, []byte("HTTP/1.")) {
+			break
 		}
+		lineEnd := bytes.Index(b, []byte("\r\n"))
+		if lineEnd < 0 {
+			break
+		}
+		code, ok := parseStatusLine(b[:lineEnd])
+		if !ok {
+			break
+		}
+		headEnd := bytes.Index(b, []byte("\r\n\r\n"))
+		if headEnd < 0 {
+			break
+		}
+		head, rest := b[:headEnd], b[headEnd+4:]
+		advance, complete := responseBodyLen(head, rest, code)
+		if code >= 200 {
+			out = append(out, code)
+		}
+		if !complete || advance >= len(rest) {
+			break
+		}
+		b = rest[advance:]
 	}
 	return out
+}
+
+func parseStatusLine(line []byte) (int, bool) {
+	if len(line) < 12 || string(line[:7]) != "HTTP/1." || (line[7] != '0' && line[7] != '1') || line[8] != ' ' {
+		return 0, false
+	}
+	if len(line) > 12 && line[12] != ' ' {
+		return 0, false
+	}
+	n, err := strconv.Atoi(string(line[9:12]))
+	if err != nil || n < 100 || n > 599 {
+		return 0, false
+	}
+	return n, true
+}
+
+// responseBodyLen returns how many body bytes belong to this response.
+func responseBodyLen(head, body []byte, code int) (int, bool) {
+	if code < 200 || code == 204 || code == 304 {
+		return 0, true
+	}
+	cl, chunked := -1, false
+	lines := strings.Split(string(head), "\r\n")
+	for _, line := range lines[1:] {
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "content-length":
+			if n, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && n >= 0 {
+				cl = n
+			}
+		case "transfer-encoding":
+			if strings.Contains(strings.ToLower(value), "chunked") {
+				chunked = true
+			}
+		}
+	}
+	if chunked {
+		return chunkedConsumed(body)
+	}
+	if cl >= 0 {
+		if cl > len(body) {
+			return 0, false
+		}
+		return cl, true
+	}
+	// A response without framing runs to connection close, so no later status is real.
+	return len(body), true
+}
+
+// chunkedConsumed returns the byte count of one chunked body, including trailers.
+func chunkedConsumed(b []byte) (int, bool) {
+	i := 0
+	for {
+		j := bytes.Index(b[i:], []byte("\r\n"))
+		if j < 0 {
+			return 0, false
+		}
+		line := string(b[i : i+j])
+		if k := strings.IndexByte(line, ';'); k >= 0 {
+			line = line[:k]
+		}
+		size, err := strconv.ParseInt(strings.TrimSpace(line), 16, 64)
+		if err != nil || size < 0 {
+			return 0, false
+		}
+		i += j + 2
+		if size == 0 {
+			for {
+				k := bytes.Index(b[i:], []byte("\r\n"))
+				if k < 0 {
+					return 0, false
+				}
+				if k == 0 {
+					return i + 2, true
+				}
+				i += k + 2
+			}
+		}
+		if i+int(size)+2 > len(b) {
+			return 0, false
+		}
+		i += int(size) + 2
+	}
 }
 
 // FirstStatus returns the first status code, or 0.

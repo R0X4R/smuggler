@@ -109,18 +109,22 @@ func (d *Detector) Run(techniques []string, level string) ([]pkg.Result, error) 
 	hits := make(map[string]bool)
 
 	for _, m := range muts {
+		if hits["CL.TE"] {
+			break
+		}
 		if m.Plain {
-			if want["CL.TE"] && !hits["CL.TE"] {
+			if want["CL.TE"] {
 				r := d.timing(payloads.CLTEWith(d.Target, d.Headers, m.Header), ctrlElapsed, ctrlOK, "CL.TE")
 				r.Variant = "timing"
 				if r.Verdict == pkg.Vulnerable {
-					hits["CL.TE"] = true
-					out = append(out, d.confirmCLTE(r, base))
-					break
+					r = d.confirmCLTE(r, base, m.Header)
+					if r.Verdict == pkg.Vulnerable {
+						hits["CL.TE"] = true
+					}
 				}
 				out = append(out, r)
 			}
-			if want["TE.CL"] && !hits["TE.CL"] {
+			if want["TE.CL"] && !hits["TE.CL"] && !hits["CL.TE"] {
 				r := d.tecl(m.Header, "TE.CL", "differential", base, ctrl)
 				if r.Verdict == pkg.Vulnerable {
 					hits["TE.CL"] = true
@@ -136,7 +140,10 @@ func (d *Detector) Run(techniques []string, level string) ([]pkg.Result, error) 
 		r := d.timing(payloads.CLTEWith(d.Target, d.Headers, m.Header), ctrlElapsed, ctrlOK, "TE.TE")
 		r.Variant = m.Name
 		if r.Verdict == pkg.Vulnerable {
-			hits["TE.TE"] = true
+			r = d.confirmCLTE(r, base, m.Header)
+			if r.Verdict == pkg.Vulnerable {
+				hits["TE.TE"] = true
+			}
 			out = append(out, r)
 		}
 	}
@@ -224,8 +231,10 @@ func (d *Detector) timing(probe []byte, ctrlElapsed time.Duration, ctrlOK bool, 
 	switch {
 	case err != nil:
 		r.Verdict, r.Detail = pkg.Inconclusive, err.Error()
-	case timedOut && ctrlOK && ctrlElapsed < d.Timeout/2:
+	case timedOut && len(codes) == 0 && ctrlOK && ctrlElapsed < d.Timeout/2:
 		r.Verdict, r.Detail = pkg.Vulnerable, fmt.Sprintf("probe stalled %.2fs; a valid chunked request answered in %.2fs", elapsed.Seconds(), ctrlElapsed.Seconds())
+	case timedOut && len(codes) > 0:
+		r.Verdict, r.Detail = pkg.Inconclusive, fmt.Sprintf("the server answered %d but the read did not finish before the timeout", codes[0])
 	case timedOut:
 		r.Verdict, r.Detail = pkg.Inconclusive, "probe and a valid chunked request both stalled, so timing proves nothing"
 	case len(codes) == 0:
@@ -236,20 +245,25 @@ func (d *Detector) timing(probe []byte, ctrlElapsed time.Duration, ctrlOK bool, 
 	return r
 }
 
-// confirmCLTE re-checks a timing hit by smuggling a request for a missing path.
-func (d *Detector) confirmCLTE(r pkg.Result, base *Baseline) pkg.Result {
+// confirmCLTE re-checks a timing stall by smuggling a request for a missing path.
+func (d *Detector) confirmCLTE(r pkg.Result, base *Baseline, te string) pkg.Result {
 	if base.MissingStatus == 0 || base.MissingStatus == base.Status {
 		return r
 	}
-	raw := append(payloads.CLTEDiff(d.Target, d.Headers, base.Missing), payloads.Get(d.Target, d.Target.Path, d.Headers)...)
+	raw := append(payloads.CLTEDiffWith(d.Target, d.Headers, te, base.Missing), payloads.Get(d.Target, d.Target.Path, d.Headers)...)
 	resp, _, err := d.exchangeAll(raw)
 	if err != nil {
+		r.Verdict = pkg.Suspicious
+		r.Detail = fmt.Sprintf("the probe stalled %.2fs, but the differential re-check failed: %s", float64(r.ElapsedMS)/1000, err.Error())
 		return r
 	}
 	codes := StatusCodes(resp)
 	if len(codes) > 1 && hasAny(codes[1:], base.MissingStatus) {
 		r.Detail = fmt.Sprintf("probe stalled %.2fs and the smuggled request answered %d", float64(r.ElapsedMS)/1000, base.MissingStatus)
+		return r
 	}
+	r.Verdict = pkg.Suspicious
+	r.Detail = fmt.Sprintf("the probe stalled %.2fs, but the differential re-check got %v instead of a %d for %s", float64(r.ElapsedMS)/1000, codes, base.MissingStatus, base.Missing)
 	return r
 }
 
@@ -315,6 +329,14 @@ func (d *Detector) pauseProbe(base *Baseline) pkg.Result {
 	}
 
 	headBlock, body := payloads.PAUSE(d.Target, d.Headers, base.Missing)
+	ctrlStatus := base.Status
+	immediate := append(append([]byte(nil), headBlock...), body...)
+	if resp, _, err := d.exchangeAll(immediate); err == nil {
+		if c := FirstStatus(resp); c != 0 {
+			ctrlStatus = c
+		}
+	}
+
 	resp, elapsed, timedOut, err := d.pausedExchange(headBlock, body)
 	if err != nil {
 		r.Verdict, r.Detail = pkg.Inconclusive, err.Error()
@@ -326,6 +348,8 @@ func (d *Detector) pauseProbe(base *Baseline) pkg.Result {
 	switch {
 	case timedOut && len(codes) == 0:
 		r.Verdict, r.Detail = pkg.Inconclusive, "the connection went quiet after the pause, so this needs a manual check"
+	case want != 0 && want != ctrlStatus && hasAny(codes, want):
+		r.Verdict, r.Detail = pkg.Vulnerable, fmt.Sprintf("after a %ds pause the resumed body was parsed as a new request and %s answered %d", int(d.Pause.Seconds()), base.Missing, want)
 	case len(codes) > 1 && hasAny(codes[1:], want):
 		r.Verdict, r.Detail = pkg.Vulnerable, fmt.Sprintf("after a %ds pause the resumed body was parsed as a new request and %s answered %d", int(d.Pause.Seconds()), base.Missing, want)
 	default:
@@ -358,7 +382,8 @@ func (d *Detector) discrepancy() pkg.Result {
 
 	normal, control := code["normal"], code["control"]
 	for _, name := range []string{"leading-space", "space-colon"} {
-		if c := code[name]; c != 0 && c != normal && c != control {
+		// 400 and 431 are syntax rejections from a strict parser, not a hidden header.
+		if c := code[name]; c != 0 && c != normal && c != control && c != 400 && c != 431 {
 			r.Verdict = pkg.Suspicious
 			r.Detail = fmt.Sprintf("a %s Host answered %d, a normal Host answered %d, and a fake header answered %d, so one hop hides the masked header", name, c, normal, control)
 			return r
