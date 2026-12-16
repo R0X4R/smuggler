@@ -11,6 +11,12 @@ type Target struct {
 	Path       string
 }
 
+// Header is one named header line used by the HTTP/2 writer.
+type Header struct {
+	Name  string
+	Value string
+}
+
 // Verdict is the outcome of one detection check.
 type Verdict string
 

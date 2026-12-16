@@ -165,6 +165,8 @@ func (d *Detector) Run(techniques []string, level string) ([]pkg.Result, error) 
 		out = append(out, r)
 	}
 
+	out = append(out, d.runH2(want)...)
+
 	// A stack cannot be CL.TE and TE.CL at once, so skip the rest once CL.TE lands.
 	if hits["CL.TE"] {
 		for _, t := range []string{"TE.CL", "TE.TE"} {

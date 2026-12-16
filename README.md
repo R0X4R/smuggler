@@ -73,6 +73,8 @@ go build -o smuggler .
 cat targets.txt | ./smuggler -s
 ./smuggler -r burp-request.txt --timeout 5
 ./smuggler -r payload.txt --send
+./smuggler -r h2-request.txt --h2
+./smuggler -r smuggled.txt -csd https://lab.example/
 ```
 
 Flags:
@@ -81,13 +83,16 @@ Flags:
 - `-l, -list` file of target URLs, or `-` for stdin.
 - `-r, -request` raw HTTP request file. The parser takes the method, path, Host, cookies, auth, and every other header, drops the framing headers, and reuses the rest on every probe. `-u` still wins for the destination, which is handy when the request was captured against one host and you want to test another.
 - `-send` send the `-r` request once, exactly as written, and print the raw response. This is a repeater for payloads you wrote yourself, not something the scanner generates.
+- `-h2` send the `-r` request over HTTP/2 frames and print the status, headers, and body. The request line gives the method and path, Host becomes `:authority`, and every header survives lowercased, including `Content-Length` and `Transfer-Encoding`, so you can hand-craft H2.CL and H2.TE requests. On plain HTTP it uses h2c prior knowledge; on HTTPS it needs ALPN to pick `h2`.
+- `-csd` print a browser snippet for client-side desync. Pass the outer URL here and point `-r` at the request you want the browser to send as the fetch body. The snippet posts it with CORS credentials, then fires the follow-up fetch from `.catch()`.
+- `-csd-trigger` follow-up URL for the `-csd` snippet, defaults to the origin root.
 - Positional URLs also work, but flag parsing stops at the first one, so `-u` is safer.
 - `-path` override the request path for every probe.
 - `-host` override the Host header, handy for vhost targets and internal IPs.
 - `-H, -header` extra header in `Name: Value` form. Repeat it for more than one. These win over a header with the same name from `-r`.
 - `-timeout` per-request network timeout in seconds, default 5.
 - `-t, -threads` concurrent targets, default 10.
-- `-technique` comma list of `CL.TE`, `TE.CL`, `TE.TE`, `CL.0`, `0.CL`, `PAUSE`, `DISCREPANCY`. Defaults to the first four plus DISCREPANCY.
+- `-technique` comma list of `CL.TE`, `TE.CL`, `TE.TE`, `CL.0`, `0.CL`, `PAUSE`, `DISCREPANCY`, `H2.CL`, `H2.TE`, `H2.CRLF`. Defaults to the first four plus DISCREPANCY. The H2 probes are opt-in because they only make sense when the target speaks HTTP/2.
 - `-m, -mutations` Transfer-Encoding mutation set for TE.TE: `fast`, `default`, or `exhaustive`.
 - `-pause` seconds a PAUSE probe holds the request open, default 61.
 - `-o, -output` append results to a file.
@@ -118,7 +123,7 @@ The point is to test the endpoint you are actually looking at, behind the login 
 
 ## Lab coverage
 
-The PortSwigger track has 22 labs. Primitive detection is automated for the first group. Exploitation is deliberately not automated, and the rest needs the HTTP/2 work that is next on the list.
+The PortSwigger track has 22 labs. Primitive detection is automated, including the HTTP/2 downgrade and CRLF probes. Exploitation is called out per lab below.
 
 | Labs | Scenario | Tool status |
 | --- | --- | --- |
@@ -128,15 +133,17 @@ The PortSwigger track has 22 labs. Primitive detection is automated for the firs
 | 15 | 0.CL | partial, alias to the CL.0 probe |
 | 16 | CL.0 | automated on the path you point it at |
 | 22 | pause-based desync | automated, opt-in with `--technique PAUSE` |
-| 6, 7 | front-end auth bypass | detect first, exploit request is manual |
+| 6, 7 | front-end auth bypass | detect with CL.TE or TE.CL, exploit request is manual |
 | 8 | reveal front-end rewriting | manual, needs a reflection gadget |
 | 9, 10 | capture requests, reflected XSS | manual, needs a storage gadget |
-| 11 to 14 | H2.CL, H2.TE, CRLF splitting | not yet, needs an HTTP/2 frame client |
+| 11 to 14 | H2.CL, H2.TE, CRLF splitting | detected with `--technique H2.CL,H2.TE,H2.CRLF` |
 | 17, 18 | cache poisoning and deception | manual after a confirmed desync |
-| 19, 20 | HTTP/2 tunnelling | not yet, same HTTP/2 client |
-| 21 | client-side desync | not yet, needs a browser snippet generator |
+| 19, 20 | HTTP/2 tunnelling | manual, same HTTP/2 frame work is in place |
+| 21 | client-side desync | manual, `-csd` prints the browser snippet |
 
 Detection is the part that belongs in a scanner. A confirmed primitive is where the scanner stops, and the lab-specific step is where you write one request by hand and send it with `-r` plus `-send`. That is also the part you do not want a tool firing at a production target on its own.
+
+The H2 probes connect with ALPN, send a raw HPACK block over hand-built HEADERS and DATA frames, then check whether the follow-up stream answers like the smuggled request. For an HTTP/2 downgrade target, `H2.CL` sends a zero Content-Length with a request in DATA, `H2.TE` sends a chunked header with a zero chunk and a request after it, and `H2.CRLF` tries the two CRLF injections: a header value that adds Transfer-Encoding and a header value that splits the request. On a server that does not negotiate h2 the result is `INC` with the reason.
 
 ## Local lab
 
@@ -205,7 +212,10 @@ The practical takeaway for hunting: do not spray this at every host. Do run it o
 - `core/lib/targets.go` target loading from flags, files, and stdin.
 - `core/lib/probe.go` target parsing, raw dial, response framing, and status extraction.
 - `core/lib/send.go` the `-send` raw repeater.
+- `core/lib/replay.go` the `-h2` raw replay and the `-csd` snippet printer.
 - `core/lib/detect.go` baseline, control, timing, CL.TE confirmation, TE.CL differential, CL.0, PAUSE, DISCREPANCY, and the TE.TE matrix.
+- `core/lib/http2.go` the raw HTTP/2 frame writer, HPACK literal encoder, and response reader.
+- `core/lib/h2detect.go` the H2.CL, H2.TE, and H2.CRLF probes and their baseline.
 - `core/lib/runner.go` the concurrent target loop and summary.
 - `core/payloads/` one file per hand-built probe request.
 - `core/payloads/clte.go` the truncated chunk that stalls a TE back-end.
@@ -215,6 +225,7 @@ The practical takeaway for hunting: do not spray this at every host. Do run it o
 - `core/payloads/cl0.go` the body that turns into a request when length is ignored.
 - `core/payloads/pause.go` the request split across a long pause.
 - `core/payloads/discrepancy.go` the masked Host headers used for the parser check.
+- `core/payloads/h2.go` the H2 downgrade and CRLF injection request builders.
 - `core/payloads/control.go` the clean POST and valid chunked control requests.
 - `core/payloads/get.go` the plain GET used for baselines and follow-ups.
 - `core/payloads/request.go` the shared header block every payload starts from.
@@ -225,6 +236,8 @@ A very slow target can look like a stall. Re-run with a longer timeout and confi
 
 The PAUSE probe needs the target's idle timeout to land near the pause you pick. If it reports clean, try a few pause values before you trust that answer.
 
-Only HTTP/1.1 for now. H2.CL, H2.TE, request tunnelling, and CRLF injection need an HTTP/2 client with raw frame control, which is a separate job. Client-side desync is also out of scope here, because it belongs in the browser and not in a scanner.
+H2.CL, H2.TE, and H2.CRLF cover the downgrade probes, but H2 request tunnelling (labs 19 and 20) is not a probe yet. Tunnelling needs a CRLF injected into a header name or the :path pseudo-header and a reader that parses a nested HTTP/1.1 response out of a stream body.
+
+Client-side desync is out of scope for the scanner, because the bug lives in a browser connection and needs a fetch snippet rather than a probe. `-csd` prints that snippet so you do not have to quote the body by hand.
 
 The scanner stops at confirmation. That is deliberate. A tool that automatically weaponizes smuggling against a live target is a liability.

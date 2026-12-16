@@ -89,6 +89,54 @@ func ParseRawRequest(data []byte) (string, []string, error) {
 	return scheme + "://" + host + target, headers, nil
 }
 
+// RawMessage is a parsed raw request with method, target, headers, and body.
+type RawMessage struct {
+	Method  string
+	Target  string
+	Host    string
+	Headers []Header
+	Body    []byte
+}
+
+// ParseRawMessage parses a raw request without dropping framing headers or the body.
+func ParseRawMessage(data []byte) (*RawMessage, error) {
+	text := string(data)
+	head, body := text, []byte(nil)
+	if i := strings.Index(text, "\r\n\r\n"); i >= 0 {
+		head, body = text[:i], []byte(text[i+4:])
+	} else if i := strings.Index(text, "\n\n"); i >= 0 {
+		head, body = text[:i], []byte(text[i+2:])
+	}
+	head = strings.ReplaceAll(head, "\r\n", "\n")
+	head = strings.TrimLeft(head, "\n")
+	lines := strings.Split(head, "\n")
+
+	parts := strings.Fields(lines[0])
+	if len(parts) < 2 {
+		return nil, fmt.Errorf("bad request line %q", lines[0])
+	}
+	msg := &RawMessage{Method: strings.ToUpper(parts[0]), Target: parts[1], Body: body}
+	for _, line := range lines[1:] {
+		if line == "" || strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			continue
+		}
+		name, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if strings.EqualFold(name, "host") {
+			msg.Host = strings.TrimSpace(value)
+			continue
+		}
+		msg.Headers = append(msg.Headers, Header{Name: name, Value: strings.TrimSpace(value)})
+	}
+	return msg, nil
+}
+
 // MergeHeaders keeps the base request headers and lets explicit flags win.
 func MergeHeaders(base, overrides []string) []string {
 	seen := make(map[string]bool, len(overrides))

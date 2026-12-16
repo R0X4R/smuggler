@@ -40,6 +40,12 @@ func run() error {
 		defer pkg.CloseOutput()
 	}
 
+	if opts.CSD != "" {
+		return lib.PrintCSD(opts)
+	}
+	if opts.H2 {
+		return lib.SendH2Raw(opts)
+	}
 	if opts.Send {
 		return lib.SendRaw(opts)
 	}

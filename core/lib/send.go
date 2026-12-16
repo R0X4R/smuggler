@@ -24,7 +24,7 @@ func SendRaw(opts *pkg.Options) error {
 	if err != nil {
 		return err
 	}
-	timeout := time.Duration(opts.Timeout) * time.Second
+	timeout := timeoutSeconds(opts.Timeout)
 	c, err := Dial(target, timeout, opts.Insecure)
 	if err != nil {
 		return err
@@ -44,6 +44,10 @@ func SendRaw(opts *pkg.Options) error {
 		fmt.Println()
 	}
 	return nil
+}
+
+func timeoutSeconds(n int) time.Duration {
+	return time.Duration(n) * time.Second
 }
 
 // normalizeNewlines converts a paste that arrived with bare LF into CRLF.

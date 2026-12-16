@@ -17,6 +17,9 @@ type Options struct {
 	Targets     []string
 	RequestFile string
 	Send        bool
+	H2          bool
+	CSD         string
+	CSDTrigger  string
 	Path        string
 	Host        string
 	Headers     goflags.StringSlice
@@ -51,6 +54,9 @@ func ParseOptions() (*Options, error) {
 		flagSet.StringVarP(&opts.List, "list", "l", "", "File containing target URLs, or - for stdin"),
 		flagSet.StringVarP(&opts.RequestFile, "request", "r", "", "Raw HTTP request file to reuse its path, cookies, and headers"),
 		flagSet.BoolVar(&opts.Send, "send", false, "Send the -r request once and print the raw response"),
+		flagSet.BoolVar(&opts.H2, "h2", false, "Send the -r request over HTTP/2 frames and print the response"),
+		flagSet.StringVar(&opts.CSD, "csd", "", "Print a client-side desync snippet targeting this URL using the -r request as the body"),
+		flagSet.StringVar(&opts.CSDTrigger, "csd-trigger", "", "Follow-up URL for the --csd snippet, defaults to the target root"),
 	)
 
 	flagSet.CreateGroup("request", "Request",
@@ -62,7 +68,7 @@ func ParseOptions() (*Options, error) {
 	)
 
 	flagSet.CreateGroup("probe", "Probe",
-		flagSet.StringVar(&opts.Technique, "technique", "CL.TE,TE.CL,TE.TE,CL.0,DISCREPANCY", "Comma list of CL.TE, TE.CL, TE.TE, CL.0, 0.CL, PAUSE, DISCREPANCY"),
+		flagSet.StringVar(&opts.Technique, "technique", "CL.TE,TE.CL,TE.TE,CL.0,DISCREPANCY", "Comma list of CL.TE, TE.CL, TE.TE, CL.0, 0.CL, PAUSE, DISCREPANCY, H2.CL, H2.TE, H2.CRLF"),
 		flagSet.StringVarP(&opts.Mutations, "mutations", "m", "default", "Transfer-Encoding mutation set: fast, default, exhaustive"),
 		flagSet.IntVar(&opts.Pause, "pause", 61, "Seconds to hold a request open for the PAUSE probe"),
 		flagSet.IntVarP(&opts.Threads, "threads", "t", 10, "Number of concurrent targets"),
@@ -90,8 +96,8 @@ func ParseOptions() (*Options, error) {
 		}
 		opts.Headers = goflags.StringSlice(MergeHeaders(rawHeaders, opts.Headers))
 	}
-	if opts.Send && opts.RequestFile == "" {
-		return nil, fmt.Errorf("-send needs a raw request file passed with -r")
+	if (opts.Send || opts.H2 || opts.CSD != "") && opts.RequestFile == "" {
+		return nil, fmt.Errorf("-send, -h2, and -csd need a raw request file passed with -r")
 	}
 
 	for _, h := range opts.Headers {
@@ -159,7 +165,7 @@ func parseTechniques(raw string) ([]string, error) {
 	for _, item := range strings.Split(raw, ",") {
 		name := strings.ToUpper(strings.TrimSpace(item))
 		switch name {
-		case "CL.TE", "TE.CL", "TE.TE", "CL.0", "PAUSE", "DISCREPANCY":
+		case "CL.TE", "TE.CL", "TE.TE", "CL.0", "PAUSE", "DISCREPANCY", "H2.CL", "H2.TE", "H2.CRLF":
 		case "0.CL":
 			// The symptom is the same as CL.0, so both names run one probe.
 			name = "CL.0"

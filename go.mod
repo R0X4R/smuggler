@@ -6,6 +6,7 @@ require (
 	github.com/fatih/color v1.19.0
 	github.com/projectdiscovery/goflags v0.2.1
 	github.com/projectdiscovery/utils v0.9.1-0.20260204132542-2eee3afb1f86
+	golang.org/x/net v0.55.0
 )
 
 require (
@@ -34,7 +35,6 @@ require (
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	golang.org/x/exp v0.0.0-20260112195511-716be5621a96 // indirect
 	golang.org/x/mod v0.32.0 // indirect
-	golang.org/x/net v0.55.0 // indirect
 	golang.org/x/sync v0.19.0 // indirect
 	golang.org/x/sys v0.45.0 // indirect
 	golang.org/x/term v0.43.0 // indirect
