@@ -10,9 +10,29 @@
   <img src="https://img.shields.io/badge/use%20authorized%20testing%20only-%23b60205.svg?style=for-the-badge" alt="Authorized testing only">
 </p>
 
-A small Go tool that finds HTTP request smuggling bugs. It writes requests byte by byte over `net.Conn` and `tls.Conn`. It skips `net/http` on purpose, because Go's HTTP client cleans up requests and hides the bug.
+Find HTTP request smuggling bugs in web apps. `smuggler` is a small Go tool that checks the parser gap between a front-end proxy and a back-end server.
 
-The bug is simple. A front-end proxy and a back-end app disagree about where a request ends. The extra bytes become the next request.
+## What is HTTP request smuggling?
+
+HTTP request smuggling is a parser bug. A request goes through a front-end proxy to a back-end app. Both read the same bytes. They disagree about where the request ends. The extra bytes stay in the connection.
+
+The next request on that connection starts with those extra bytes. An attacker can use this to hide a request, bypass a front-end check, poison a cache, or read another user's response.
+
+Example: the front-end trusts `Content-Length`. The back-end trusts `Transfer-Encoding`. One request hides a `GET /admin` inside its body. The back-end runs it as a new request.
+
+`smuggler` looks for these parser gaps with timing probes, differential responses, and HTTP/2 frames.
+
+## Credits and inspiration
+
+I built `smuggler` around the PortSwigger Web Security Academy request smuggling labs. The 22 labs are the main test track and inspiration. I also used public research and disclosed reports to shape the probes.
+
+| Source | How it helped |
+| --- | --- |
+| [PortSwigger request smuggling labs](https://portswigger.net/web-security/request-smuggling) | 22 lab scenarios. Main test track and inspiration. |
+| [HTTP/1.1 Must Die](https://portswigger.net/research/http1-must-die) | Masked header checks, 0.CL, and Expect desync research. |
+| [HTTP/2: The Sequel Is Always Worse](https://portswigger.net/research/http2) | H2.CL, H2.TE, CRLF injection, and tunnelling. |
+| [defparam/smuggler](https://github.com/defparam/smuggler) | Transfer-Encoding mutation matrix. |
+| [Disclosed HackerOne reports](https://hackerone.com/hacktivity) | Real patterns and impact on live targets. |
 
 ## Installation
 
@@ -61,37 +81,12 @@ docker run --rm -i smuggler -h
 
 ## Verdicts
 
-<table width="100%">
-  <thead>
-    <tr>
-      <th>Code</th>
-      <th>Meaning</th>
-      <th>What to do</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><code>VUL</code></td>
-      <td>Probe confirmed the bug.</td>
-      <td>Trust it, then check by hand.</td>
-    </tr>
-    <tr>
-      <td><code>SUS</code></td>
-      <td>A signal, not proof.</td>
-      <td>Look closer.</td>
-    </tr>
-    <tr>
-      <td><code>INC</code></td>
-      <td>Probe ran but learned nothing.</td>
-      <td>Try a longer timeout or check by hand.</td>
-    </tr>
-    <tr>
-      <td><code>SKP</code></td>
-      <td>Probe was skipped.</td>
-      <td>Nothing. Another probe already answered.</td>
-    </tr>
-  </tbody>
-</table>
+| Code  | Meaning                        | What to do                               |
+| ----- | ------------------------------ | ---------------------------------------- |
+| `VUL` | Probe confirmed the bug.       | Trust it, then check by hand.            |
+| `SUS` | A signal, not proof.           | Look closer.                             |
+| `INC` | Probe ran but learned nothing. | Try a longer timeout or check by hand.   |
+| `SKP` | Probe was skipped.             | Nothing. Another probe already answered. |
 
 Clean targets print no verdict lines. You only see the baseline and the summary.
 
@@ -111,81 +106,24 @@ Sample output:
 
 Six probes run by default. The rest are opt-in.
 
-<table width="100%">
-  <thead>
-    <tr>
-      <th>Probe</th>
-      <th>Default</th>
-      <th>What it does</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><code>CL.TE</code></td>
-      <td>yes</td>
-      <td>Sends <code>Content-Length: 4</code> with a chunked body that stops half way. A TE back-end waits, so the probe stalls. A second probe smuggles a GET for a random missing path and looks for a 404.</td>
-    </tr>
-    <tr>
-      <td><code>TE.CL</code></td>
-      <td>yes</td>
-      <td>Sends a chunked body that is three bytes long to a CL back-end. The back-end stops early. Leftover bytes hit the follow-up request and come back as 400, 404, or 501.</td>
-    </tr>
-    <tr>
-      <td><code>TE.TE</code></td>
-      <td>yes</td>
-      <td>Replays the same cut chunk with bad <code>Transfer-Encoding</code> headers. Spaces, tabs, case games, duplicates, commas, quotes, and control bytes. Use <code>-m fast</code> (6), <code>default</code> (36), or <code>exhaustive</code> (985).</td>
-    </tr>
-    <tr>
-      <td><code>CL.0</code></td>
-      <td>yes</td>
-      <td>Sends a POST with a full request in the body. If the back-end ignores <code>Content-Length</code>, the body runs as a request. Best on static files and redirects.</td>
-    </tr>
-    <tr>
-      <td><code>0.CL</code></td>
-      <td>alias</td>
-      <td>Runs the <code>CL.0</code> probe. From outside, both cases look the same.</td>
-    </tr>
-    <tr>
-      <td><code>DISCREPANCY</code></td>
-      <td>yes</td>
-      <td>Sends normal and masked <code>Host</code> headers. A different status means one hop parsed the header in another way. Reports <code>SUS</code>.</td>
-    </tr>
-    <tr>
-      <td><code>PAUSE</code></td>
-      <td>opt-in</td>
-      <td>Sends headers, waits 61 seconds, then sends the body. Catches pause-based desync. Slow. Use <code>--technique PAUSE</code>.</td>
-    </tr>
-    <tr>
-      <td><code>H2.CL</code></td>
-      <td>opt-in</td>
-      <td>Sends HTTP/2 with <code>content-length: 0</code> and a request in the body.</td>
-    </tr>
-    <tr>
-      <td><code>H2.TE</code></td>
-      <td>opt-in</td>
-      <td>Sends HTTP/2 with <code>transfer-encoding: chunked</code> and a zero chunk plus a request.</td>
-    </tr>
-    <tr>
-      <td><code>H2.CRLF</code></td>
-      <td>opt-in</td>
-      <td>Puts <code>\r\n</code> in a header value. One probe adds <code>Transfer-Encoding</code>, one splits the request.</td>
-    </tr>
-    <tr>
-      <td><code>H2.TUNNEL.AUTH</code></td>
-      <td>opt-in</td>
-      <td>Puts <code>\r\n</code> in a header name. Pulls front-end headers into a reflected form field.</td>
-    </tr>
-    <tr>
-      <td><code>H2.TUNNEL.PATH</code></td>
-      <td>opt-in</td>
-      <td>Puts <code>\r\n</code> in <code>:path</code>. Looks for a nested HTTP/1 response in the stream body.</td>
-    </tr>
-  </tbody>
-</table>
+| Probe            | Default | What it does                                                                                                                                                                                        |
+| ---------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CL.TE`          | yes     | Sends `Content-Length: 4` with a chunked body that stops half way. A TE back-end waits, so the probe stalls. A second probe smuggles a GET for a random missing path and looks for a 404.           |
+| `TE.CL`          | yes     | Sends a chunked body that is three bytes long to a CL back-end. The back-end stops early. Leftover bytes hit the follow-up request and come back as 400, 404, or 501.                               |
+| `TE.TE`          | yes     | Replays the same cut chunk with bad `Transfer-Encoding` headers. Spaces, tabs, case games, duplicates, commas, quotes, and control bytes. Use `-m fast` (6), `default` (36), or `exhaustive` (985). |
+| `CL.0`           | yes     | Sends a POST with a full request in the body. If the back-end ignores `Content-Length`, the body runs as a request. Best on static files and redirects.                                             |
+| `0.CL`           | alias   | Runs the `CL.0` probe. From outside, both cases look the same.                                                                                                                                      |
+| `DISCREPANCY`    | yes     | Sends normal and masked `Host` headers. A different status means one hop parsed the header in another way. Reports `SUS`.                                                                           |
+| `PAUSE`          | opt-in  | Sends headers, waits 61 seconds, then sends the body. Catches pause-based desync. Slow. Use `--technique PAUSE`.                                                                                    |
+| `H2.CL`          | opt-in  | Sends HTTP/2 with `content-length: 0` and a request in the body.                                                                                                                                    |
+| `H2.TE`          | opt-in  | Sends HTTP/2 with `transfer-encoding: chunked` and a zero chunk plus a request.                                                                                                                     |
+| `H2.CRLF`        | opt-in  | Puts `\r\n` in a header value. One probe adds `Transfer-Encoding`, one splits the request.                                                                                                          |
+| `H2.TUNNEL.AUTH` | opt-in  | Puts `\r\n` in a header name. Pulls front-end headers into a reflected form field.                                                                                                                  |
+| `H2.TUNNEL.PATH` | opt-in  | Puts `\r\n` in `:path`. Looks for a nested HTTP/1 response in the stream body.                                                                                                                      |
 
 `H2.TUNNEL` runs both tunnel probes.
 
-The default scan never exploits. It confirms the bug and stops. Lab recipes live behind `--exploit` and need `--confirm`.
+The default scan never exploits. It confirms the bug and stops. Recipes live behind `--exploit` and need `--confirm`.
 
 TE.CL note: a single server that ignores `Transfer-Encoding` can look like TE.CL. Point it at the real front-end, not a bare origin.
 
@@ -193,128 +131,35 @@ TE.CL note: a single server that ignores `Transfer-Encoding` can look like TE.CL
 
 ### Input and request
 
-<table width="100%">
-  <thead>
-    <tr>
-      <th>Flag</th>
-      <th>Default</th>
-      <th>What it does</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><code>-u, -url</code></td>
-      <td>none</td>
-      <td>Target URL.</td>
-    </tr>
-    <tr>
-      <td><code>-l, -list</code></td>
-      <td>none</td>
-      <td>File of target URLs. Use <code>-</code> for stdin.</td>
-    </tr>
-    <tr>
-      <td><code>-r, -request</code></td>
-      <td>none</td>
-      <td>Raw HTTP request file. Keeps path, cookies, auth, and headers. Drops framing headers.</td>
-    </tr>
-    <tr>
-      <td><code>-send</code></td>
-      <td>off</td>
-      <td>Sends the <code>-r</code> request once as written and prints the raw response.</td>
-    </tr>
-    <tr>
-      <td><code>-h2</code></td>
-      <td>off</td>
-      <td>Sends the <code>-r</code> request over HTTP/2 frames. Keeps <code>Content-Length</code> and <code>Transfer-Encoding</code>.</td>
-    </tr>
-    <tr>
-      <td><code>-csd</code></td>
-      <td>none</td>
-      <td>Prints a browser <code>fetch()</code> snippet for client-side desync. Put the outer URL here and the smuggled request in <code>-r</code>.</td>
-    </tr>
-    <tr>
-      <td><code>-csd-trigger</code></td>
-      <td>origin root</td>
-      <td>Follow-up URL for the <code>-csd</code> snippet.</td>
-    </tr>
-    <tr>
-      <td><code>-path</code></td>
-      <td>none</td>
-      <td>Override the path for every probe.</td>
-    </tr>
-    <tr>
-      <td><code>-host</code></td>
-      <td>none</td>
-      <td>Override the Host header. Useful for vhosts and internal IPs.</td>
-    </tr>
-    <tr>
-      <td><code>-H, -header</code></td>
-      <td>none</td>
-      <td>Extra header as <code>Name: Value</code>. Repeat to add more. Beats a header from <code>-r</code>. A <code>Host</code> header here acts like <code>-host</code>.</td>
-    </tr>
-    <tr>
-      <td><code>-timeout</code></td>
-      <td><code>5</code></td>
-      <td>Network timeout in seconds.</td>
-    </tr>
-    <tr>
-      <td><code>-t, -threads</code></td>
-      <td><code>10</code></td>
-      <td>Number of targets to scan at once.</td>
-    </tr>
-    <tr>
-      <td><code>-insecure</code></td>
-      <td>on</td>
-      <td>Skip TLS checks.</td>
-    </tr>
-    <tr>
-      <td><code>-technique</code></td>
-      <td><code>CL.TE,TE.CL,TE.TE,CL.0,DISCREPANCY</code></td>
-      <td>Comma list of probes. See the Probes table.</td>
-    </tr>
-    <tr>
-      <td><code>-m, -mutations</code></td>
-      <td><code>default</code></td>
-      <td>TE.TE header set: <code>fast</code>, <code>default</code>, or <code>exhaustive</code>.</td>
-    </tr>
-    <tr>
-      <td><code>-pause</code></td>
-      <td><code>61</code></td>
-      <td>Seconds a PAUSE probe waits before the body.</td>
-    </tr>
-  </tbody>
-</table>
+| Flag             | Default                              | What it does                                                                                                         |
+| ---------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `-u, -url`       | none                                 | Target URL.                                                                                                          |
+| `-l, -list`      | none                                 | File of target URLs. Use `-` for stdin.                                                                              |
+| `-r, -request`   | none                                 | Raw HTTP request file. Keeps path, cookies, auth, and headers. Drops framing headers.                                |
+| `-send`          | off                                  | Sends the `-r` request once as written and prints the raw response.                                                  |
+| `-h2`            | off                                  | Sends the `-r` request over HTTP/2 frames. Keeps `Content-Length` and `Transfer-Encoding`.                           |
+| `-csd`           | none                                 | Prints a browser `fetch()` snippet for client-side desync. Put the outer URL here and the smuggled request in `-r`.  |
+| `-csd-trigger`   | origin root                          | Follow-up URL for the `-csd` snippet.                                                                                |
+| `-path`          | none                                 | Override the path for every probe.                                                                                   |
+| `-host`          | none                                 | Override the Host header. Useful for vhosts and internal IPs.                                                        |
+| `-H, -header`    | none                                 | Extra header as `Name: Value`. Repeat to add more. Beats a header from `-r`. A `Host` header here acts like `-host`. |
+| `-timeout`       | `5`                                  | Network timeout in seconds.                                                                                          |
+| `-t, -threads`   | `10`                                 | Number of targets to scan at once.                                                                                   |
+| `-insecure`      | on                                   | Skip TLS checks.                                                                                                     |
+| `-technique`     | `CL.TE,TE.CL,TE.TE,CL.0,DISCREPANCY` | Comma list of probes. See the Probes table.                                                                          |
+| `-m, -mutations` | `default`                            | TE.TE header set: `fast`, `default`, or `exhaustive`.                                                                |
+| `-pause`         | `61`                                 | Seconds a PAUSE probe waits before the body.                                                                         |
 
 Positional URLs work too. Flags must come first, so `-u` is safer.
 
 ### Output
 
-<table width="100%">
-  <thead>
-    <tr>
-      <th>Flag</th>
-      <th>What it does</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><code>-o, -output</code></td>
-      <td>Append results to a file.</td>
-    </tr>
-    <tr>
-      <td><code>-j, -json</code></td>
-      <td>Print JSON lines. Errors go to stderr.</td>
-    </tr>
-    <tr>
-      <td><code>-s, -silent</code></td>
-      <td>Show only <code>VUL</code> and <code>SUS</code> lines.</td>
-    </tr>
-    <tr>
-      <td><code>-nc, -no-color</code></td>
-      <td>Turn off color.</td>
-    </tr>
-  </tbody>
-</table>
+| Flag             | What it does                           |
+| ---------------- | -------------------------------------- |
+| `-o, -output`    | Append results to a file.              |
+| `-j, -json`      | Print JSON lines. Errors go to stderr. |
+| `-s, -silent`    | Show only `VUL` and `SUS` lines.       |
+| `-nc, -no-color` | Turn off color.                        |
 
 Exit codes: `0` when the scan ran. `1` for bad flags or when every target failed.
 
@@ -332,333 +177,133 @@ Content-Length: 0
 
 ```
 
-<table width="100%">
-  <thead>
-    <tr>
-      <th>Part</th>
-      <th>What happens</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td>Path, cookies, auth, other headers</td>
-      <td>Kept and reused on every probe.</td>
-    </tr>
-    <tr>
-      <td><code>Host</code>, <code>Content-Length</code>, <code>Transfer-Encoding</code>, <code>Connection</code>, <code>Upgrade</code>, <code>Expect</code></td>
-      <td>Dropped. Each probe writes its own framing.</td>
-    </tr>
-    <tr>
-      <td>URL</td>
-      <td>Comes from an absolute request line. Else from <code>Host</code>. A <code>:443</code> Host uses TLS.</td>
-    </tr>
-    <tr>
-      <td><code>-u</code> and <code>-H</code></td>
-      <td>Win over the file.</td>
-    </tr>
-  </tbody>
-</table>
+| Part                                                                             | What happens                                                                   |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Path, cookies, auth, other headers                                               | Kept and reused on every probe.                                                |
+| `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `Expect` | Dropped. Each probe writes its own framing.                                    |
+| URL                                                                              | Comes from an absolute request line. Else from `Host`. A `:443` Host uses TLS. |
+| `-u` and `-H`                                                                    | Win over the file.                                                             |
 
 Use this to test the page behind your login. Anonymous pages rarely show smuggling bugs. Account forms, uploads, redirects, and static files are better spots.
 
 ## Gated recipes
 
-Recipes do the lab step for you. They are off by default.
+Recipes do the extra step for you. They are off by default.
 
-<table width="100%">
-  <thead>
-    <tr>
-      <th>Gate</th>
-      <th>Rule</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td>Target</td>
-      <td>One target from <code>-u</code> or <code>-r</code>. No <code>-l</code>, no stdin, no positional targets.</td>
-    </tr>
-    <tr>
-      <td>Host</td>
-      <td>Localhost and <code>*.web-security-academy.net</code> only. <code>--force</code> allows other hosts.</td>
-    </tr>
-    <tr>
-      <td>Send</td>
-      <td>Dry run by default. Add <code>--confirm</code> to send.</td>
-    </tr>
-  </tbody>
-</table>
+| Gate   | Rule                                                                    |
+| ------ | ----------------------------------------------------------------------- |
+| Target | One target from `-u` or `-r`. No `-l`, no stdin, no positional targets. |
+| Host   | Sending goes to localhost only. `--force` allows other hosts.           |
+| Send   | Dry run by default. Add `--confirm` to send.                            |
 
-<table width="100%">
-  <thead>
-    <tr>
-      <th>Recipe</th>
-      <th>Lab</th>
-      <th>What it does</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><code>h2-auth</code></td>
-      <td>19</td>
-      <td>Leaks <code>X-FRONTEND-KEY</code> through <code>--leak-path</code> and <code>--leak-param</code>. Tunnels requests in a header name to <code>--admin-path</code> and the delete path.</td>
-    </tr>
-    <tr>
-      <td><code>h2-cache</code></td>
-      <td>20</td>
-      <td>Tunnels a GET through <code>:path</code> with <code>--xss</code> and <code>--pad</code> on <code>--cache-target</code>. Then checks <code>--cache-path</code>.</td>
-    </tr>
-    <tr>
-      <td><code>admin-clte</code></td>
-      <td>6</td>
-      <td>Smuggles a CL.TE request to <code>--admin-path</code> and the delete path. Uses <code>--internal-host</code>.</td>
-    </tr>
-    <tr>
-      <td><code>admin-tecl</code></td>
-      <td>7</td>
-      <td>Same, using TE.CL.</td>
-    </tr>
-  </tbody>
-</table>
+| Recipe       | What it does                                                                                                                              |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `h2-auth`    | Leaks `X-FRONTEND-KEY` through `--leak-path` and `--leak-param`. Tunnels requests in a header name to `--admin-path` and the delete path. |
+| `h2-cache`   | Tunnels a GET through `:path` with `--xss` and `--pad` on `--cache-target`. Then checks `--cache-path`.                                   |
+| `admin-clte` | Smuggles a CL.TE request to `--admin-path` and the delete path. Uses `--internal-host`.                                                   |
+| `admin-tecl` | Same, using TE.CL.                                                                                                                        |
 
 ### Exploit flags
 
 No path is hardcoded to `/admin`.
 
-<table width="100%">
-  <thead>
-    <tr>
-      <th>Flag</th>
-      <th>Default</th>
-      <th>What it does</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><code>--exploit</code></td>
-      <td>none</td>
-      <td>Recipe name. Use <code>list</code> to print all recipes.</td>
-    </tr>
-    <tr>
-      <td><code>--confirm</code></td>
-      <td>off</td>
-      <td>Send the recipe requests. Without it you only get a dry run.</td>
-    </tr>
-    <tr>
-      <td><code>--force</code></td>
-      <td>off</td>
-      <td>Allow hosts outside localhost and <code>*.web-security-academy.net</code>.</td>
-    </tr>
-    <tr>
-      <td><code>--admin-path</code></td>
-      <td><code>/admin</code></td>
-      <td>Admin panel path. Example: <code>/administrator</code> or <code>/manage</code>.</td>
-    </tr>
-    <tr>
-      <td><code>--delete-path</code></td>
-      <td><code>&lt;admin-path&gt;/delete?username=&lt;delete-user&gt;</code></td>
-      <td>Full delete URL. Overrides the derived path.</td>
-    </tr>
-    <tr>
-      <td><code>--delete-user</code></td>
-      <td><code>carlos</code></td>
-      <td>User name used in the derived delete URL.</td>
-    </tr>
-    <tr>
-      <td><code>--internal-host</code></td>
-      <td><code>localhost</code></td>
-      <td>Host header for the smuggled HTTP/1 admin request.</td>
-    </tr>
-    <tr>
-      <td><code>--short-path</code></td>
-      <td><code>/login</code></td>
-      <td>Short outer HEAD path for reading a tunnelled response.</td>
-    </tr>
-    <tr>
-      <td><code>--leak-path</code></td>
-      <td><code>/</code></td>
-      <td>Page that reflects your input.</td>
-    </tr>
-    <tr>
-      <td><code>--leak-param</code></td>
-      <td><code>search</code></td>
-      <td>Form field that is reflected.</td>
-    </tr>
-    <tr>
-      <td><code>--leak-length</code></td>
-      <td><code>0</code></td>
-      <td>Fixed <code>Content-Length</code> for the leak probe. <code>0</code> tries a range.</td>
-    </tr>
-    <tr>
-      <td><code>--cache-path</code></td>
-      <td><code>/</code></td>
-      <td>Page to poison in <code>h2-cache</code>.</td>
-    </tr>
-    <tr>
-      <td><code>--cache-target</code></td>
-      <td><code>/resources?</code></td>
-      <td>Tunnelled target prefix in <code>h2-cache</code>.</td>
-    </tr>
-    <tr>
-      <td><code>--xss</code></td>
-      <td><code>&lt;script&gt;alert(1)&lt;/script&gt;</code></td>
-      <td>Payload in the <code>h2-cache</code> tunnelled path.</td>
-    </tr>
-    <tr>
-      <td><code>--pad</code></td>
-      <td><code>8000</code></td>
-      <td>Number of <code>A</code> chars added to the tunnelled path.</td>
-    </tr>
-    <tr>
-      <td><code>--cachebuster</code></td>
-      <td>none</td>
-      <td>Extra query value for safe testing. Drop it for the final poison.</td>
-    </tr>
-    <tr>
-      <td><code>-I, --internal-header</code></td>
-      <td>none</td>
-      <td>Extra internal header for tunnelled requests. Can override a default.</td>
-    </tr>
-  </tbody>
-</table>
+| Flag                    | Default                                      | What it does                                                          |
+| ----------------------- | -------------------------------------------- | --------------------------------------------------------------------- |
+| `--exploit`             | none                                         | Recipe name. Use `list` to print all recipes.                         |
+| `--confirm`             | off                                          | Send the recipe requests. Without it you only get a dry run.          |
+| `--force`               | off                                          | Allow sending recipes to hosts outside localhost.                     |
+| `--admin-path`          | `/admin`                                     | Admin panel path. Example: `/administrator` or `/manage`.             |
+| `--delete-path`         | `<admin-path>/delete?username=<delete-user>` | Full delete URL. Overrides the derived path.                          |
+| `--delete-user`         | `carlos`                                     | User name used in the derived delete URL.                             |
+| `--internal-host`       | `localhost`                                  | Host header for the smuggled HTTP/1 admin request.                    |
+| `--short-path`          | `/login`                                     | Short outer HEAD path for reading a tunnelled response.               |
+| `--leak-path`           | `/`                                          | Page that reflects your input.                                        |
+| `--leak-param`          | `search`                                     | Form field that is reflected.                                         |
+| `--leak-length`         | `0`                                          | Fixed `Content-Length` for the leak probe. `0` tries a range.         |
+| `--cache-path`          | `/`                                          | Page to poison in `h2-cache`.                                         |
+| `--cache-target`        | `/resources?`                                | Tunnelled target prefix in `h2-cache`.                                |
+| `--xss`                 | `<script>alert(1)</script>`                  | Payload in the `h2-cache` tunnelled path.                             |
+| `--pad`                 | `8000`                                       | Number of `A` chars added to the tunnelled path.                      |
+| `--cachebuster`         | none                                         | Extra query value for safe testing. Drop it for the final poison.     |
+| `-I, --internal-header` | none                                         | Extra internal header for tunnelled requests. Can override a default. |
 
 ### Recipe commands
 
-To list all recipes:
+To list all recipes with `--exploit list`:
 
 ```bash
 smuggler --exploit list
 ```
 
-To exploit lab 19 with a custom admin path:
+To exploit request tunnelling with `--exploit h2-auth` and a custom `--admin-path`:
 
 ```bash
-smuggler -u https://LAB.web-security-academy.net/ --exploit h2-auth --admin-path /administrator
+smuggler -u https://target.com/ --exploit h2-auth --admin-path /administrator
 ```
 
-To skip the leak with a known key:
+To skip the leak with a known key using `-I, --internal-header`:
 
 ```bash
-smuggler -u https://LAB.web-security-academy.net/ --exploit h2-auth --admin-path /administrator -I 'X-FRONTEND-KEY: 1234'
+smuggler -u https://target.com/ --exploit h2-auth --admin-path /administrator -I 'X-FRONTEND-KEY: 1234'
 ```
 
-To set the delete path, short path, leak path, leak param, and leak length:
+To set `--delete-path`, `--short-path`, `--leak-path`, `--leak-param`, and `--leak-length`:
 
 ```bash
-smuggler -u https://LAB.web-security-academy.net/ --exploit h2-auth --admin-path /administrator --delete-path '/administrator/delete?username=carlos' --short-path /login --leak-path / --leak-param search --leak-length 180
+smuggler -u https://target.com/ --exploit h2-auth --admin-path /administrator --delete-path '/administrator/delete?username=carlos' --short-path /login --leak-path / --leak-param search --leak-length 180
 ```
 
-To exploit lab 20 and check the cache:
+To poison the cache with reflected XSS using `--exploit h2-cache`, `--cache-path`, `--cache-target`, `--xss`, `--pad`, and `--cachebuster`:
 
 ```bash
-smuggler -u https://LAB.web-security-academy.net/ --exploit h2-cache --cache-path /home --cache-target '/static?' --xss '<script>alert(1)</script>' --pad 16 --cachebuster 42
+smuggler -u https://target.com/ --exploit h2-cache --cache-path /home --cache-target '/static?' --xss '<script>alert(1)</script>' --pad 16 --cachebuster 42
 ```
 
-To exploit lab 6 with CL.TE:
+To bypass admin controls with CL.TE using `--exploit admin-clte`, `--admin-path`, `--internal-host`, and `--delete-path`:
 
 ```bash
-smuggler -u https://LAB.web-security-academy.net/ --exploit admin-clte --admin-path /manage --internal-host admin.internal --delete-path '/internal/remove?user=carlos'
+smuggler -u https://target.com/ --exploit admin-clte --admin-path /manage --internal-host admin.internal --delete-path '/internal/remove?user=carlos'
 ```
 
-To exploit lab 7 with TE.CL:
+To bypass admin controls with TE.CL using `--exploit admin-tecl`, `--admin-path`, and `--delete-user`:
 
 ```bash
-smuggler -u https://LAB.web-security-academy.net/ --exploit admin-tecl --admin-path /manage --delete-user bob
+smuggler -u https://target.com/ --exploit admin-tecl --admin-path /manage --delete-user bob
 ```
 
-To send the recipe instead of a dry run:
+To send the recipe with `--confirm`:
 
 ```bash
-smuggler -u https://LAB.web-security-academy.net/ --exploit admin-clte --confirm
+smuggler -u https://target.com/ --exploit admin-clte --confirm
 ```
 
-To allow a host outside localhost and academy labs:
+To send a recipe to a host outside localhost with `--force`:
 
 ```bash
-smuggler -u https://example.com/ --exploit admin-clte --force
+smuggler -u https://target.com/ --exploit admin-clte --confirm --force
 ```
 
 Use `--force` only on hosts you own or have written permission to test.
 
-## Lab coverage
+## Coverage
 
-There are 22 PortSwigger labs.
+Common scenarios and how the tool helps.
 
-<table width="100%">
-  <thead>
-    <tr>
-      <th>Labs</th>
-      <th>Topic</th>
-      <th>Tool</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td>1, 4</td>
-      <td>CL.TE timing and differential</td>
-      <td>Automated.</td>
-    </tr>
-    <tr>
-      <td>2, 5</td>
-      <td>TE.CL differential</td>
-      <td>Automated.</td>
-    </tr>
-    <tr>
-      <td>3</td>
-      <td>TE.TE obfuscated header</td>
-      <td>Automated.</td>
-    </tr>
-    <tr>
-      <td>6, 7</td>
-      <td>Front-end auth bypass</td>
-      <td>Detect, then <code>--exploit admin-clte</code> or <code>admin-tecl</code>.</td>
-    </tr>
-    <tr>
-      <td>8</td>
-      <td>Reveal front-end rewriting</td>
-      <td>Manual. Needs a page that reflects input.</td>
-    </tr>
-    <tr>
-      <td>9, 10</td>
-      <td>Capture requests, reflected XSS</td>
-      <td>Manual. Needs a storage gadget.</td>
-    </tr>
-    <tr>
-      <td>11 to 14</td>
-      <td>H2.CL, H2.TE, CRLF splitting</td>
-      <td>Detect with <code>--technique H2.CL,H2.TE,H2.CRLF</code>.</td>
-    </tr>
-    <tr>
-      <td>15</td>
-      <td>0.CL</td>
-      <td>Alias to the CL.0 probe.</td>
-    </tr>
-    <tr>
-      <td>16</td>
-      <td>CL.0</td>
-      <td>Automated on the path you pick.</td>
-    </tr>
-    <tr>
-      <td>17, 18</td>
-      <td>Cache poisoning and deception</td>
-      <td>Manual after a confirmed desync.</td>
-    </tr>
-    <tr>
-      <td>19, 20</td>
-      <td>HTTP/2 tunnelling</td>
-      <td>Detect with <code>--technique H2.TUNNEL</code>. Complete with <code>--exploit h2-auth</code> or <code>h2-cache</code>.</td>
-    </tr>
-    <tr>
-      <td>21</td>
-      <td>Client-side desync</td>
-      <td>Manual. <code>-csd</code> prints the browser snippet.</td>
-    </tr>
-    <tr>
-      <td>22</td>
-      <td>Pause-based desync</td>
-      <td>Automated with <code>--technique PAUSE</code>.</td>
-    </tr>
-  </tbody>
-</table>
+| Scenario                        | Tool                                                                                  |
+| ------------------------------- | ------------------------------------------------------------------------------------- |
+| CL.TE timing and differential   | Automated.                                                                            |
+| TE.CL differential              | Automated.                                                                            |
+| TE.TE obfuscated header         | Automated.                                                                            |
+| Front-end auth bypass           | Detect, then `--exploit admin-clte` or `admin-tecl`.                                  |
+| Reveal front-end rewriting      | Manual. Needs a page that reflects input.                                             |
+| Capture requests, reflected XSS | Manual. Needs a storage gadget.                                                       |
+| H2.CL, H2.TE, CRLF splitting    | Detect with `--technique H2.CL,H2.TE,H2.CRLF`.                                        |
+| 0.CL                            | Alias to the CL.0 probe.                                                              |
+| CL.0                            | Automated on the path you pick.                                                       |
+| Cache poisoning and deception   | Manual after a confirmed desync.                                                      |
+| HTTP/2 tunnelling               | Detect with `--technique H2.TUNNEL`. Complete with `--exploit h2-auth` or `h2-cache`. |
+| Client-side desync              | Manual. `-csd` prints the browser snippet.                                            |
+| Pause-based desync              | Automated with `--technique PAUSE`.                                                   |
 
 H2 probes use raw HEADERS and DATA frames. They try ALPN, then retry without ALPN for hidden HTTP/2 support. If the target has no h2, you get `INC` with the reason.
 
@@ -671,42 +316,13 @@ cd lab
 docker compose up -d --build
 ```
 
-<table width="100%">
-  <thead>
-    <tr>
-      <th>Port</th>
-      <th>Setup</th>
-      <th>Good for</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><code>8080</code></td>
-      <td>CL front-end to TE back-end</td>
-      <td>CL.TE</td>
-    </tr>
-    <tr>
-      <td><code>8081</code></td>
-      <td>TE front-end to CL back-end</td>
-      <td>TE.CL</td>
-    </tr>
-    <tr>
-      <td><code>8082</code></td>
-      <td>Bare TE server</td>
-      <td>Clean control. Should stay quiet.</td>
-    </tr>
-    <tr>
-      <td><code>8083</code></td>
-      <td>Bare CL server</td>
-      <td>Shows the TE.CL single-server limit.</td>
-    </tr>
-    <tr>
-      <td><code>8084</code></td>
-      <td>Back-end ignores length under <code>/resources</code></td>
-      <td>CL.0</td>
-    </tr>
-  </tbody>
-</table>
+| Port   | Setup                                      | Good for                             |
+| ------ | ------------------------------------------ | ------------------------------------ |
+| `8080` | CL front-end to TE back-end                | CL.TE                                |
+| `8081` | TE front-end to CL back-end                | TE.CL                                |
+| `8082` | Bare TE server                             | Clean control. Should stay quiet.    |
+| `8083` | Bare CL server                             | Shows the TE.CL single-server limit. |
+| `8084` | Back-end ignores length under `/resources` | CL.0                                 |
 
 ```
 smuggler -u http://127.0.0.1:8080/ --timeout 2
@@ -715,76 +331,24 @@ smuggler -u http://127.0.0.1:8082/ --timeout 2
 smuggler -u http://127.0.0.1:8084/resources/blog.svg --timeout 2 --technique CL.0
 ```
 
-<table width="100%">
-  <thead>
-    <tr>
-      <th>Port</th>
-      <th>Expected</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><code>8080</code></td>
-      <td>One <code>VUL</code> for CL.TE. <code>SKP</code> for TE.CL and TE.TE.</td>
-    </tr>
-    <tr>
-      <td><code>8081</code></td>
-      <td>One <code>VUL</code> for TE.CL. Clear results stay hidden.</td>
-    </tr>
-    <tr>
-      <td><code>8082</code></td>
-      <td>No verdict lines. Just baseline and summary.</td>
-    </tr>
-    <tr>
-      <td><code>8084</code></td>
-      <td><code>VUL</code> for CL.0 on <code>/resources</code>. Quiet on <code>/hello</code>.</td>
-    </tr>
-  </tbody>
-</table>
+| Port   | Expected                                           |
+| ------ | -------------------------------------------------- |
+| `8080` | One `VUL` for CL.TE. `SKP` for TE.CL and TE.TE.    |
+| `8081` | One `VUL` for TE.CL. Clear results stay hidden.    |
+| `8082` | No verdict lines. Just baseline and summary.       |
+| `8084` | `VUL` for CL.0 on `/resources`. Quiet on `/hello`. |
 
 The lab is test scaffolding. It is listed in `.git/info/exclude` and is not committed.
 
 ## Limits
 
-<table width="100%">
-  <thead>
-    <tr>
-      <th>Limit</th>
-      <th>What to do</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td>A slow target can look like a stall.</td>
-      <td>Use a longer timeout. Check by hand.</td>
-    </tr>
-    <tr>
-      <td>PAUSE must match the target timeout.</td>
-      <td>Try a few <code>--pause</code> values.</td>
-    </tr>
-    <tr>
-      <td>TE.CL flags a bare CL server.</td>
-      <td>Point it at the real front-end.</td>
-    </tr>
-    <tr>
-      <td>H2.TUNNEL.AUTH needs a reflecting page.</td>
-      <td>Set <code>--leak-path</code> and <code>--leak-param</code>, or pass <code>-I</code>.</td>
-    </tr>
-    <tr>
-      <td>H2.TUNNEL.PATH depends on response lengths.</td>
-      <td>Adjust the outer path. For <code>h2-cache</code>, tune <code>--pad</code>.</td>
-    </tr>
-    <tr>
-      <td>H2 probes can miss with two streams on one connection.</td>
-      <td>Ordering is up to the front-end. Check by hand.</td>
-    </tr>
-    <tr>
-      <td>Client-side desync lives in the browser.</td>
-      <td>Use <code>-csd</code> to print the snippet.</td>
-    </tr>
-    <tr>
-      <td>Exploits are dangerous on live targets.</td>
-      <td>Recipes need <code>--confirm</code> and stay on lab hosts unless <code>--force</code>.</td>
-    </tr>
-  </tbody>
-</table>
+| Limit                                                  | What to do                                                       |
+| ------------------------------------------------------ | ---------------------------------------------------------------- |
+| A slow target can look like a stall.                   | Use a longer timeout. Check by hand.                             |
+| PAUSE must match the target timeout.                   | Try a few `--pause` values.                                      |
+| TE.CL flags a bare CL server.                          | Point it at the real front-end.                                  |
+| H2.TUNNEL.AUTH needs a reflecting page.                | Set `--leak-path` and `--leak-param`, or pass `-I`.              |
+| H2.TUNNEL.PATH depends on response lengths.            | Adjust the outer path. For `h2-cache`, tune `--pad`.             |
+| H2 probes can miss with two streams on one connection. | Ordering is up to the front-end. Check by hand.                  |
+| Client-side desync lives in the browser.               | Use `-csd` to print the snippet.                                 |
+| Exploits are dangerous on live targets.                | Recipes need `--confirm` and stay on localhost unless `--force`. |

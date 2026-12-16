@@ -58,7 +58,7 @@ type Options struct {
 func ParseOptions() (*Options, error) {
 	opts := &Options{}
 	flagSet := goflags.NewFlagSet()
-	flagSet.SetDescription("smuggler - HTTP/1.1 request smuggling detector")
+	flagSet.SetDescription("smuggler - find HTTP request smuggling bugs in web apps")
 
 	// Prevent goflags from creating a config directory on first run
 	stubConfig := filepath.Join(os.TempDir(), "smuggler-flags-stub.yaml")
@@ -93,9 +93,9 @@ func ParseOptions() (*Options, error) {
 	)
 
 	flagSet.CreateGroup("exploit", "Exploit",
-		flagSet.StringVar(&opts.Exploit, "exploit", "", "Gated lab recipe: list, h2-auth, h2-cache, admin-clte, admin-tecl"),
+		flagSet.StringVar(&opts.Exploit, "exploit", "", "Gated recipe: list, h2-auth, h2-cache, admin-clte, admin-tecl"),
 		flagSet.BoolVar(&opts.Confirm, "confirm", false, "Actually send exploit requests, without it the recipe prints a dry-run plan"),
-		flagSet.BoolVar(&opts.Force, "force", false, "Allow exploit recipes on hosts outside localhost and web-security-academy.net"),
+		flagSet.BoolVar(&opts.Force, "force", false, "Allow exploit recipes to send to hosts outside localhost"),
 		flagSet.StringVar(&opts.AdminPath, "admin-path", "/admin", "Admin panel path used by exploit recipes and tunnel probes"),
 		flagSet.StringVar(&opts.DeletePath, "delete-path", "", "Delete path, defaults to <admin-path>/delete?username=<delete-user>"),
 		flagSet.StringVar(&opts.DeleteUser, "delete-user", "carlos", "User to delete in exploit recipes"),
