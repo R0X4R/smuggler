@@ -1,13 +1,13 @@
 # smuggler
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white" alt="Go version">
-  <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License">
-  <a href="https://github.com/R0X4R/smuggler/actions/workflows/ci.yml"><img src="https://github.com/R0X4R/smuggler/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/R0X4R/smuggler/releases"><img src="https://img.shields.io/github/v/release/R0X4R/smuggler?include_prereleases&label=release" alt="Release"></a>
-  <img src="https://img.shields.io/github/downloads/R0X4R/smuggler/total?label=downloads" alt="Downloads">
-  <a href="https://github.com/R0X4R/smuggler/pkgs/container/smuggler"><img src="https://img.shields.io/badge/ghcr.io-r0x4r%2Fsmuggler-2496ED?logo=docker&logoColor=white" alt="GHCR"></a>
-  <img src="https://img.shields.io/badge/use-authorized%20testing%20only-red" alt="Authorized testing only">
+  <img src="https://img.shields.io/badge/go-%2300ADD8.svg?style=for-the-badge&logo=go&logoColor=white" alt="Go">
+  <img src="https://img.shields.io/github/license/R0X4R/smuggler?style=for-the-badge" alt="License">
+  <a href="https://github.com/R0X4R/smuggler/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/R0X4R/smuggler/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white" alt="CI"></a>
+  <a href="https://github.com/R0X4R/smuggler/releases"><img src="https://img.shields.io/github/v/release/R0X4R/smuggler?include_prereleases&style=for-the-badge&logo=github&logoColor=white" alt="Release"></a>
+  <img src="https://img.shields.io/github/downloads/R0X4R/smuggler/total?style=for-the-badge&logo=github&logoColor=white" alt="Downloads">
+  <a href="https://github.com/R0X4R/smuggler/pkgs/container/smuggler"><img src="https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white" alt="Docker"></a>
+  <img src="https://img.shields.io/badge/use%20authorized%20testing%20only-%23b60205.svg?style=for-the-badge" alt="Authorized testing only">
 </p>
 
 A small Go tool that finds HTTP request smuggling bugs. It writes requests byte by byte over `net.Conn` and `tls.Conn`. It skips `net/http` on purpose, because Go's HTTP client cleans up requests and hides the bug.
