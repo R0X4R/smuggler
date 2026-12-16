@@ -40,6 +40,9 @@ func run() error {
 		defer pkg.CloseOutput()
 	}
 
+	if opts.Exploit != "" {
+		return lib.RunExploit(opts)
+	}
 	if opts.CSD != "" {
 		return lib.PrintCSD(opts)
 	}

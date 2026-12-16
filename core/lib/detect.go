@@ -20,16 +20,19 @@ type Baseline struct {
 
 // Detector runs smuggling probes against one target.
 type Detector struct {
-	Target   *pkg.Target
-	Timeout  time.Duration
-	Pause    time.Duration
-	Insecure bool
-	Headers  []string
+	Target     *pkg.Target
+	Timeout    time.Duration
+	Pause      time.Duration
+	Insecure   bool
+	Headers    []string
+	LeakPath   string
+	LeakParam  string
+	LeakLength int
 }
 
 // NewDetector returns a detector for one target.
 func NewDetector(t *pkg.Target, timeout, pause time.Duration, insecure bool, headers []string) *Detector {
-	return &Detector{Target: t, Timeout: timeout, Pause: pause, Insecure: insecure, Headers: headers}
+	return &Detector{Target: t, Timeout: timeout, Pause: pause, Insecure: insecure, Headers: headers, LeakPath: "/", LeakParam: "search"}
 }
 
 func (d *Detector) exchange(raw []byte) ([]byte, time.Duration, bool, error) {

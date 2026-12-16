@@ -3,7 +3,6 @@ package lib
 import (
 	"crypto/tls"
 	"encoding/binary"
-	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -61,29 +60,21 @@ type H2Conn struct {
 func DialH2(t *pkg.Target, timeout time.Duration, insecure bool) (*H2Conn, error) {
 	d := &net.Dialer{Timeout: timeout}
 	addr := net.JoinHostPort(t.Host, t.Port)
-	raw, err := d.Dial("tcp", addr)
+	var (
+		c   net.Conn
+		err error
+	)
+	if t.TLS {
+		c, err = dialH2TLS(t, d, addr, timeout, insecure, []string{"h2"})
+		if err != nil {
+			// Hidden HTTP/2 support: retry without ALPN when the server rejects h2 negotiation.
+			c, err = dialH2TLS(t, d, addr, timeout, insecure, nil)
+		}
+	} else {
+		c, err = d.Dial("tcp", addr)
+	}
 	if err != nil {
 		return nil, err
-	}
-	var c net.Conn = raw
-	if t.TLS {
-		tc := tls.Client(raw, &tls.Config{
-			InsecureSkipVerify: insecure,
-			ServerName:         t.Host,
-			MinVersion:         tls.VersionTLS12,
-			NextProtos:         []string{"h2"},
-		})
-		_ = raw.SetDeadline(time.Now().Add(timeout))
-		if err := tc.Handshake(); err != nil {
-			raw.Close()
-			return nil, err
-		}
-		_ = raw.SetDeadline(time.Time{})
-		if proto := tc.ConnectionState().NegotiatedProtocol; proto != "h2" {
-			raw.Close()
-			return nil, fmt.Errorf("server negotiated %q, not h2", proto)
-		}
-		c = tc
 	}
 
 	h := &H2Conn{
@@ -118,6 +109,27 @@ func DialH2(t *pkg.Target, timeout time.Duration, insecure bool) (*H2Conn, error
 		return nil, err
 	}
 	return h, nil
+}
+
+// dialH2TLS dials TCP, completes a TLS handshake with the given ALPN list, and returns the conn.
+func dialH2TLS(t *pkg.Target, d *net.Dialer, addr string, timeout time.Duration, insecure bool, protos []string) (net.Conn, error) {
+	raw, err := d.Dial("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	tc := tls.Client(raw, &tls.Config{
+		InsecureSkipVerify: insecure,
+		ServerName:         t.Host,
+		MinVersion:         tls.VersionTLS12,
+		NextProtos:         protos,
+	})
+	_ = raw.SetDeadline(time.Now().Add(timeout))
+	if err := tc.Handshake(); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	_ = raw.SetDeadline(time.Time{})
+	return tc, nil
 }
 
 // Close shuts the connection down.

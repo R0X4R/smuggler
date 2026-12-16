@@ -34,6 +34,24 @@ type Options struct {
 	Silent      bool
 	NoColor     bool
 	Insecure    bool
+
+	Exploit         string
+	Confirm         bool
+	Force           bool
+	AdminPath       string
+	DeletePath      string
+	DeleteUser      string
+	InternalHost    string
+	ShortPath       string
+	LeakPath        string
+	LeakParam       string
+	LeakLength      int
+	CachePath       string
+	CacheTarget     string
+	XSS             string
+	Pad             int
+	Cachebuster     string
+	InternalHeaders goflags.StringSlice
 }
 
 // ParseOptions parses CLI flags and ensures valid input configuration.
@@ -68,10 +86,30 @@ func ParseOptions() (*Options, error) {
 	)
 
 	flagSet.CreateGroup("probe", "Probe",
-		flagSet.StringVar(&opts.Technique, "technique", "CL.TE,TE.CL,TE.TE,CL.0,DISCREPANCY", "Comma list of CL.TE, TE.CL, TE.TE, CL.0, 0.CL, PAUSE, DISCREPANCY, H2.CL, H2.TE, H2.CRLF"),
+		flagSet.StringVar(&opts.Technique, "technique", "CL.TE,TE.CL,TE.TE,CL.0,DISCREPANCY", "Comma list of CL.TE, TE.CL, TE.TE, CL.0, 0.CL, PAUSE, DISCREPANCY, H2.CL, H2.TE, H2.CRLF, H2.TUNNEL"),
 		flagSet.StringVarP(&opts.Mutations, "mutations", "m", "default", "Transfer-Encoding mutation set: fast, default, exhaustive"),
 		flagSet.IntVar(&opts.Pause, "pause", 61, "Seconds to hold a request open for the PAUSE probe"),
 		flagSet.IntVarP(&opts.Threads, "threads", "t", 10, "Number of concurrent targets"),
+	)
+
+	flagSet.CreateGroup("exploit", "Exploit",
+		flagSet.StringVar(&opts.Exploit, "exploit", "", "Gated lab recipe: list, h2-auth, h2-cache, admin-clte, admin-tecl"),
+		flagSet.BoolVar(&opts.Confirm, "confirm", false, "Actually send exploit requests, without it the recipe prints a dry-run plan"),
+		flagSet.BoolVar(&opts.Force, "force", false, "Allow exploit recipes on hosts outside localhost and web-security-academy.net"),
+		flagSet.StringVar(&opts.AdminPath, "admin-path", "/admin", "Admin panel path used by exploit recipes and tunnel probes"),
+		flagSet.StringVar(&opts.DeletePath, "delete-path", "", "Delete path, defaults to <admin-path>/delete?username=<delete-user>"),
+		flagSet.StringVar(&opts.DeleteUser, "delete-user", "carlos", "User to delete in exploit recipes"),
+		flagSet.StringVar(&opts.InternalHost, "internal-host", "localhost", "Host header for HTTP/1 admin bypass recipes"),
+		flagSet.StringVar(&opts.ShortPath, "short-path", "/login", "Short outer HEAD path used to read a tunnelled response"),
+		flagSet.StringVar(&opts.LeakPath, "leak-path", "/", "Reflecting path used by the H2 tunnel leak"),
+		flagSet.StringVar(&opts.LeakParam, "leak-param", "search", "Form parameter reflected by the leak path"),
+		flagSet.IntVar(&opts.LeakLength, "leak-length", 0, "Content-Length for the leak header, 0 tries several values"),
+		flagSet.StringVar(&opts.CachePath, "cache-path", "/", "Path to poison in the h2-cache recipe"),
+		flagSet.StringVar(&opts.CacheTarget, "cache-target", "/resources?", "Tunnelled target prefix in the h2-cache recipe"),
+		flagSet.StringVar(&opts.XSS, "xss", "<script>alert(1)</script>", "Reflected XSS payload used by the h2-cache recipe"),
+		flagSet.IntVar(&opts.Pad, "pad", 8000, "Padding characters appended to the h2-cache tunnelled path"),
+		flagSet.StringVar(&opts.Cachebuster, "cachebuster", "", "Optional cachebuster query value for h2-cache"),
+		flagSet.StringSliceVarP(&opts.InternalHeaders, "internal-header", "I", nil, "Extra internal header for tunnelled requests", goflags.StringSliceOptions),
 	)
 
 	flagSet.CreateGroup("output", "Output",
@@ -119,6 +157,12 @@ func ParseOptions() (*Options, error) {
 	}
 	opts.Headers = cleanHeaders
 
+	for _, h := range opts.InternalHeaders {
+		if strings.ContainsAny(h, "\r\n") || !strings.Contains(h, ":") {
+			return nil, fmt.Errorf("internal header must be 'Name: Value' on one line: %q", h)
+		}
+	}
+
 	techniques, err := parseTechniques(opts.Technique)
 	if err != nil {
 		return nil, err
@@ -132,12 +176,19 @@ func ParseOptions() (*Options, error) {
 		return nil, fmt.Errorf("unknown mutation level %q", opts.Mutations)
 	}
 
-	// Auto-detect piped standard input when no target is supplied
-	if opts.URL == "" && opts.List == "" && len(opts.Targets) == 0 && HasStdin() {
+	if opts.Exploit != "" && opts.Exploit != "list" {
+		if opts.List != "" || len(opts.Targets) > 0 {
+			return nil, fmt.Errorf("exploit recipes take one -u or -r target, not -l or positional targets")
+		}
+		if opts.URL == "" {
+			return nil, fmt.Errorf("exploit recipe %s needs -u or -r", opts.Exploit)
+		}
+	} else if opts.URL == "" && opts.List == "" && len(opts.Targets) == 0 && HasStdin() {
+		// Auto-detect piped standard input when no target is supplied
 		opts.List = "-"
 	}
 
-	if opts.URL == "" && opts.List == "" && len(opts.Targets) == 0 {
+	if opts.URL == "" && opts.List == "" && len(opts.Targets) == 0 && opts.Exploit != "list" {
 		return nil, fmt.Errorf("target (-u or -l, -r) or piped stdin is required")
 	}
 
@@ -172,19 +223,25 @@ func HasStdin() bool {
 func parseTechniques(raw string) ([]string, error) {
 	var out []string
 	seen := make(map[string]bool)
-	for _, item := range strings.Split(raw, ",") {
-		name := strings.ToUpper(strings.TrimSpace(item))
-		switch name {
-		case "CL.TE", "TE.CL", "TE.TE", "CL.0", "PAUSE", "DISCREPANCY", "H2.CL", "H2.TE", "H2.CRLF":
-		case "0.CL":
-			// The symptom is the same as CL.0, so both names run one probe.
-			name = "CL.0"
-		default:
-			return nil, fmt.Errorf("unknown technique %q", item)
-		}
+	add := func(name string) {
 		if !seen[name] {
 			seen[name] = true
 			out = append(out, name)
+		}
+	}
+	for _, item := range strings.Split(raw, ",") {
+		name := strings.ToUpper(strings.TrimSpace(item))
+		switch name {
+		case "CL.TE", "TE.CL", "TE.TE", "CL.0", "PAUSE", "DISCREPANCY", "H2.CL", "H2.TE", "H2.CRLF", "H2.TUNNEL.AUTH", "H2.TUNNEL.PATH":
+			add(name)
+		case "H2.TUNNEL":
+			add("H2.TUNNEL.AUTH")
+			add("H2.TUNNEL.PATH")
+		case "0.CL":
+			// The symptom is the same as CL.0, so both names run one probe.
+			add("CL.0")
+		default:
+			return nil, fmt.Errorf("unknown technique %q", item)
 		}
 	}
 	if len(out) == 0 {

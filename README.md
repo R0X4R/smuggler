@@ -6,7 +6,7 @@ The bug it looks for is simple. A front-end proxy and a back-end app read the sa
 
 ## How it checks
 
-Six probes, none of them destructive.
+Six probes run by default, none of them destructive. The HTTP/2 probes and the two tunnelling checks are opt-in.
 
 CL.TE uses timing. The probe says `Content-Length: 4` and sends a chunked body of `1\r\nA\r\n0\r\n\r\n`. A front-end that trusts Content-Length forwards four bytes, so the back-end reads a chunk size of 1, takes `A`, and then waits forever for the CRLF that never arrives. The probe stalls. A valid chunked control request on the same target answers in milliseconds, so a stall against a fast control is the signal. When it stalls, the scanner sends a second CL.TE probe that smuggles a request for a random missing path, and waits for that path to answer 404. Two signals, one verdict, and the second one removes most of the guesswork from a timing hit.
 
@@ -22,7 +22,7 @@ PAUSE is the server-side pause-based desync. The probe sends headers with a Cont
 
 DISCREPANCY is the parser check from the 2025 HTTP/1.1 research. It sends the same request four times, once with a normal Host header, once with a leading space before the name, once with a space before the colon, and once with a fake header carrying the same value. If a masked Host produces a status that neither the normal Host nor the fake header produces, one hop parses that header differently from the other. That is a signal, not a confirmed desync, so it reports `SUS` and stops. It is in the default list because it costs four quick requests and catches chains that no longer behave like a textbook CL.TE.
 
-Nothing here exploits. It confirms the primitive and stops. Bypass, capture, cache poisoning, and tunnelling stay manual.
+The default scan does not exploit anything. It confirms the primitive and stops. The gated `--exploit` recipes described below are a separate path, and they only run on localhost or Web Security Academy hosts unless you override it with `--force`.
 
 One limitation worth stating up front. TE.CL is differential, and a single server that ignores Transfer-Encoding can produce the same status pattern as a real desync. Point TE.CL at the actual front-end, not a bare origin, and confirm anything it flags.
 
@@ -75,6 +75,8 @@ cat targets.txt | ./smuggler -s
 ./smuggler -r payload.txt --send
 ./smuggler -r h2-request.txt --h2
 ./smuggler -r smuggled.txt -csd https://lab.example/
+./smuggler -u https://lab.example/ --exploit h2-auth --admin-path /administrator
+./smuggler -u https://lab.example/ --exploit h2-auth --admin-path /administrator --confirm
 ```
 
 Flags:
@@ -83,7 +85,7 @@ Flags:
 - `-l, -list` file of target URLs, or `-` for stdin.
 - `-r, -request` raw HTTP request file. The parser takes the method, path, Host, cookies, auth, and every other header, drops the framing headers, and reuses the rest on every probe. `-u` still wins for the destination, which is handy when the request was captured against one host and you want to test another.
 - `-send` send the `-r` request once, exactly as written, and print the raw response. This is a repeater for payloads you wrote yourself, not something the scanner generates.
-- `-h2` send the `-r` request over HTTP/2 frames and print the status, headers, and body. The request line gives the method and path, Host becomes `:authority`, and every header survives lowercased, including `Content-Length` and `Transfer-Encoding`, so you can hand-craft H2.CL and H2.TE requests. On plain HTTP it uses h2c prior knowledge; on HTTPS it needs ALPN to pick `h2`.
+- `-h2` send the `-r` request over HTTP/2 frames and print the status, headers, and body. The request line gives the method and path, Host becomes `:authority`, and every header survives lowercased, including `Content-Length` and `Transfer-Encoding`, so you can hand-craft H2.CL and H2.TE requests. On plain HTTP it uses h2c prior knowledge. On HTTPS it tries ALPN `h2` first, then retries without ALPN for servers with hidden HTTP/2 support.
 - `-csd` print a browser snippet for client-side desync. Pass the outer URL here and point `-r` at the request you want the browser to send as the fetch body. The snippet posts it with CORS credentials, then fires the follow-up fetch from `.catch()`.
 - `-csd-trigger` follow-up URL for the `-csd` snippet, defaults to the origin root.
 - Positional URLs also work, but flag parsing stops at the first one, so `-u` is safer.
@@ -92,7 +94,7 @@ Flags:
 - `-H, -header` extra header in `Name: Value` form. Repeat it for more than one. These win over a header with the same name from `-r`. A `Host` header passed here is treated like `-host` so every probe still gets exactly one Host line.
 - `-timeout` per-request network timeout in seconds, default 5.
 - `-t, -threads` concurrent targets, default 10.
-- `-technique` comma list of `CL.TE`, `TE.CL`, `TE.TE`, `CL.0`, `0.CL`, `PAUSE`, `DISCREPANCY`, `H2.CL`, `H2.TE`, `H2.CRLF`. Defaults to the first four plus DISCREPANCY. The H2 probes are opt-in because they only make sense when the target speaks HTTP/2.
+- `-technique` comma list of `CL.TE`, `TE.CL`, `TE.TE`, `CL.0`, `0.CL`, `PAUSE`, `DISCREPANCY`, `H2.CL`, `H2.TE`, `H2.CRLF`, `H2.TUNNEL.AUTH`, `H2.TUNNEL.PATH`. `H2.TUNNEL` is shorthand for both tunnel probes. Defaults to the first four plus DISCREPANCY. The H2 probes are opt-in because they only make sense when the target speaks HTTP/2.
 - `-m, -mutations` Transfer-Encoding mutation set for TE.TE: `fast`, `default`, or `exhaustive`.
 - `-pause` seconds a PAUSE probe holds the request open, default 61.
 - `-o, -output` append results to a file.
@@ -121,9 +123,30 @@ The scanner keeps the path, the cookies, the auth header, and the content type. 
 
 The point is to test the endpoint you are actually looking at, behind the login you actually have. A smuggling bug on an anonymous page is rare. The interesting ones sit behind a session, in an account settings form, an upload, a redirect, or a static asset that a logged-in user touches.
 
+## Gated recipes
+
+The scanner stays detection-only. Lab recipes live behind `--exploit`, and they are gated three ways. They take one target from `-u` or `-r`, never `-l` or stdin. They refuse any host except localhost and `*.web-security-academy.net` unless `--force` is set. And without `--confirm` they only print the requests they would send.
+
+```
+./smuggler --exploit list
+./smuggler -u https://LAB.web-security-academy.net/ --exploit h2-auth --admin-path /administrator --confirm
+./smuggler -u https://LAB.web-security-academy.net/ --exploit h2-cache --cachebuster 1 --confirm
+./smuggler -u https://LAB.web-security-academy.net/ --exploit admin-clte --admin-path /manage --confirm
+./smuggler -r session.txt --exploit admin-tecl --admin-path /manage --delete-user carlos --confirm
+```
+
+Recipes:
+
+- `h2-auth` (lab 19): leaks `X-FRONTEND-KEY` through the reflecting `--leak-path` and `--leak-param`, then tunnels requests in a header name to `--admin-path` and the delete path. Use `--leak-length` when the automatic range misses, `--short-path` for the outer HEAD resource, or pass `-I 'X-FRONTEND-KEY: value'` to skip the leak.
+- `h2-cache` (lab 20): tunnels a GET through `:path`, appends `--xss` and `--pad` characters to `--cache-target`, then checks `--cache-path` in the cache. Use `--cachebuster` while testing, then drop it for the final poison.
+- `admin-clte` (lab 6): smuggles a CL.TE request for `--admin-path` and the delete path with `--internal-host`, default `localhost`.
+- `admin-tecl` (lab 7): same pair through the TE.CL variant.
+
+Paths are never hardcoded to `/admin`. Set `--admin-path` for whatever your target calls its admin panel, and `--delete-path` when the delete URL does not follow the `<admin-path>/delete?username=<delete-user>` pattern. `--delete-user` feeds the derived URL. `-r` supplies cookies and auth headers exactly like a scan.
+
 ## Lab coverage
 
-The PortSwigger track has 22 labs. Primitive detection is automated, including the HTTP/2 downgrade and CRLF probes. Exploitation is called out per lab below.
+The PortSwigger track has 22 labs. Primitive detection is automated, including the HTTP/2 downgrade, CRLF, and tunnelling probes. Exploitation is called out per lab below.
 
 | Labs | Scenario | Tool status |
 | --- | --- | --- |
@@ -133,17 +156,17 @@ The PortSwigger track has 22 labs. Primitive detection is automated, including t
 | 15 | 0.CL | partial, alias to the CL.0 probe |
 | 16 | CL.0 | automated on the path you point it at |
 | 22 | pause-based desync | automated, opt-in with `--technique PAUSE` |
-| 6, 7 | front-end auth bypass | detect with CL.TE or TE.CL, exploit request is manual |
+| 6, 7 | front-end auth bypass | detect with CL.TE or TE.CL; `--exploit admin-clte` or `admin-tecl` completes it |
 | 8 | reveal front-end rewriting | manual, needs a reflection gadget |
 | 9, 10 | capture requests, reflected XSS | manual, needs a storage gadget |
 | 11 to 14 | H2.CL, H2.TE, CRLF splitting | detected with `--technique H2.CL,H2.TE,H2.CRLF` |
 | 17, 18 | cache poisoning and deception | manual after a confirmed desync |
-| 19, 20 | HTTP/2 tunnelling | manual, same HTTP/2 frame work is in place |
+| 19, 20 | HTTP/2 tunnelling | detected with `--technique H2.TUNNEL`; `--exploit h2-auth` or `h2-cache` completes them |
 | 21 | client-side desync | manual, `-csd` prints the browser snippet |
 
-Detection is the part that belongs in a scanner. A confirmed primitive is where the scanner stops, and the lab-specific step is where you write one request by hand and send it with `-r` plus `-send`. That is also the part you do not want a tool firing at a production target on its own.
+Detection is the part that belongs in a scanner. A confirmed primitive is where the scanner stops. For the labs that need a second step, the gated recipe does that step only when you ask for it.
 
-The H2 probes connect with ALPN, send a raw HPACK block over hand-built HEADERS and DATA frames, then check whether the follow-up stream answers like the smuggled request. For an HTTP/2 downgrade target, `H2.CL` sends a zero Content-Length with a request in DATA, `H2.TE` sends a chunked header with a zero chunk and a request after it, and `H2.CRLF` tries the two CRLF injections: a header value that adds Transfer-Encoding and a header value that splits the request. On a server that does not negotiate h2 the result is `INC` with the reason.
+The H2 probes connect with ALPN or without ALPN for hidden HTTP/2 support, send a raw HPACK block over hand-built HEADERS and DATA frames, then check whether the follow-up stream answers like the smuggled request. For an HTTP/2 downgrade target, `H2.CL` sends a zero Content-Length with a request in DATA, `H2.TE` sends a chunked header with a zero chunk and a request after it, and `H2.CRLF` tries the two CRLF injections: a header value that adds Transfer-Encoding and a header value that splits the request. `H2.TUNNEL.AUTH` puts a CRLF in a header name to pull front-end headers into a reflected form field, and `H2.TUNNEL.PATH` puts a CRLF in `:path` and looks for a nested HTTP/1 response in the stream body. On a server that does not speak h2 the result is `INC` with the reason.
 
 ## Local lab
 
@@ -214,8 +237,9 @@ The practical takeaway for hunting: do not spray this at every host. Do run it o
 - `core/lib/send.go` the `-send` raw repeater.
 - `core/lib/replay.go` the `-h2` raw replay and the `-csd` snippet printer.
 - `core/lib/detect.go` baseline, control, timing, CL.TE confirmation, TE.CL differential, CL.0, PAUSE, DISCREPANCY, and the TE.TE matrix.
-- `core/lib/http2.go` the raw HTTP/2 frame writer, HPACK literal encoder, and response reader.
-- `core/lib/h2detect.go` the H2.CL, H2.TE, and H2.CRLF probes and their baseline.
+- `core/lib/http2.go` the raw HTTP/2 frame writer, HPACK literal encoder, hidden h2 fallback, and response reader.
+- `core/lib/h2detect.go` the H2.CL, H2.TE, H2.CRLF, and H2.TUNNEL probes and their baseline.
+- `core/lib/exploit.go` the gated `--exploit` recipes and host checks.
 - `core/lib/runner.go` the concurrent target loop and summary.
 - `core/payloads/` one file per hand-built probe request.
 - `core/payloads/clte.go` the truncated chunk that stalls a TE back-end.
@@ -226,6 +250,8 @@ The practical takeaway for hunting: do not spray this at every host. Do run it o
 - `core/payloads/pause.go` the request split across a long pause.
 - `core/payloads/discrepancy.go` the masked Host headers used for the parser check.
 - `core/payloads/h2.go` the H2 downgrade and CRLF injection request builders.
+- `core/payloads/tunnel.go` the H2 tunnelling builders behind `H2.TUNNEL` and `h2-auth` / `h2-cache`.
+- `core/payloads/admin.go` the HTTP/1 CL.TE and TE.CL admin bypass payloads.
 - `core/payloads/control.go` the clean POST and valid chunked control requests.
 - `core/payloads/get.go` the plain GET used for baselines and follow-ups.
 - `core/payloads/request.go` the shared header block every payload starts from.
@@ -236,8 +262,8 @@ A very slow target can look like a stall. Re-run with a longer timeout and confi
 
 The PAUSE probe needs the target's idle timeout to land near the pause you pick. If it reports clean, try a few pause values before you trust that answer.
 
-H2.CL, H2.TE, and H2.CRLF cover the downgrade probes, but H2 request tunnelling (labs 19 and 20) is not a probe yet. Tunnelling needs a CRLF injected into a header name or the :path pseudo-header and a reader that parses a nested HTTP/1.1 response out of a stream body.
+H2.TUNNEL.AUTH depends on a reflecting endpoint for the leak, so point `--leak-path` and `--leak-param` at yours when the defaults do not fit, or pass `-I` with the internal headers you already know. H2.TUNNEL.PATH depends on the outer HEAD response length and the tunnelled response length, so it can report clean when the outer resource is too short or time out when it is too long. The `h2-cache` recipe's `--pad` is the knob for that mismatch.
 
 Client-side desync is out of scope for the scanner, because the bug lives in a browser connection and needs a fetch snippet rather than a probe. `-csd` prints that snippet so you do not have to quote the body by hand.
 
-The scanner stops at confirmation. That is deliberate. A tool that automatically weaponizes smuggling against a live target is a liability.
+The scanner stops at confirmation. The `--exploit` recipes only fire with `--confirm` and only on localhost or academy hosts without `--force`, because a tool that automatically weaponizes smuggling against a live target is a liability.

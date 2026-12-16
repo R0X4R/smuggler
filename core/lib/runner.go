@@ -57,6 +57,7 @@ func Execute(ctx context.Context, opts *pkg.Options) error {
 			defer func() { <-sem }()
 
 			detector := NewDetector(t, timeout, time.Duration(opts.Pause)*time.Second, opts.Insecure, opts.Headers)
+			detector.LeakPath, detector.LeakParam, detector.LeakLength = opts.LeakPath, opts.LeakParam, opts.LeakLength
 			results, err := detector.Run(opts.Techniques, opts.Mutations)
 			if err != nil {
 				pkg.PrintError("%s: %v", t.Raw, err)
