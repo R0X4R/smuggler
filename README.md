@@ -2,8 +2,6 @@
   <img src=".github/image/thumbnail.png" alt="smuggler thumbnail">
 </p>
 
-# smuggler
-
 <p align="center">
   <img src="https://img.shields.io/badge/go-%2300ADD8.svg?style=for-the-badge&logo=go&logoColor=white" alt="Go">
   <img src="https://img.shields.io/github/license/R0X4R/smuggler?style=for-the-badge" alt="License">
@@ -18,25 +16,11 @@ Find HTTP request smuggling bugs in web apps. `smuggler` is a small Go tool that
 
 ## What is HTTP request smuggling?
 
-HTTP request smuggling is a parser bug. A request goes through a front-end proxy to a back-end app. Both read the same bytes. They disagree about where the request ends. The extra bytes stay in the connection.
+HTTP request smuggling is a parser bug. A request goes through a front-end proxy to a back-end app. Both read the same bytes. They disagree about where the request ends. The extra bytes stay in the connection. The next request on that connection starts with those extra bytes. An attacker can use this to hide a request, bypass a front-end check, poison a cache, or read another user's response.
 
-The next request on that connection starts with those extra bytes. An attacker can use this to hide a request, bypass a front-end check, poison a cache, or read another user's response.
-
-Example: the front-end trusts `Content-Length`. The back-end trusts `Transfer-Encoding`. One request hides a `GET /admin` inside its body. The back-end runs it as a new request.
-
-`smuggler` looks for these parser gaps with timing probes, differential responses, and HTTP/2 frames.
-
-## Credits and inspiration
+Example: the front-end trusts `Content-Length`. The back-end trusts `Transfer-Encoding`. One request hides a `GET /admin` inside its body. The back-end runs it as a new request. `smuggler` looks for these parser gaps with timing probes, differential responses, and HTTP/2 frames.
 
 I built `smuggler` around the PortSwigger Web Security Academy request smuggling labs. The 22 labs are the main test track and inspiration. I also used public research and disclosed reports to shape the probes.
-
-| Source | How it helped |
-| --- | --- |
-| [PortSwigger request smuggling labs](https://portswigger.net/web-security/request-smuggling) | 22 lab scenarios. Main test track and inspiration. |
-| [HTTP/1.1 Must Die](https://portswigger.net/research/http1-must-die) | Masked header checks, 0.CL, and Expect desync research. |
-| [HTTP/2: The Sequel Is Always Worse](https://portswigger.net/research/http2) | H2.CL, H2.TE, CRLF injection, and tunnelling. |
-| [defparam/smuggler](https://github.com/defparam/smuggler) | Transfer-Encoding mutation matrix. |
-| [Disclosed HackerOne reports](https://hackerone.com/hacktivity) | Real patterns and impact on live targets. |
 
 ## Installation
 
@@ -133,45 +117,66 @@ TE.CL note: a single server that ignores `Transfer-Encoding` can look like TE.CL
 
 ## Flags
 
-### Input and request
+```bash
+smuggler - find HTTP request smuggling bugs in web apps
 
-| Flag             | Default                              | What it does                                                                                                         |
-| ---------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `-u, -url`       | none                                 | Target URL.                                                                                                          |
-| `-l, -list`      | none                                 | File of target URLs. Use `-` for stdin.                                                                              |
-| `-r, -request`   | none                                 | Raw HTTP request file. Keeps path, cookies, auth, and headers. Drops framing headers.                                |
-| `-send`          | off                                  | Sends the `-r` request once as written and prints the raw response.                                                  |
-| `-h2`            | off                                  | Sends the `-r` request over HTTP/2 frames. Keeps `Content-Length` and `Transfer-Encoding`.                           |
-| `-csd`           | none                                 | Prints a browser `fetch()` snippet for client-side desync. Put the outer URL here and the smuggled request in `-r`.  |
-| `-csd-trigger`   | origin root                          | Follow-up URL for the `-csd` snippet.                                                                                |
-| `-path`          | none                                 | Override the path for every probe.                                                                                   |
-| `-host`          | none                                 | Override the Host header. Useful for vhosts and internal IPs.                                                        |
-| `-H, -header`    | none                                 | Extra header as `Name: Value`. Repeat to add more. Beats a header from `-r`. A `Host` header here acts like `-host`. |
-| `-timeout`       | `5`                                  | Network timeout in seconds.                                                                                          |
-| `-t, -threads`   | `10`                                 | Number of targets to scan at once.                                                                                   |
-| `-insecure`      | on                                   | Skip TLS checks.                                                                                                     |
-| `-technique`     | `CL.TE,TE.CL,TE.TE,CL.0,DISCREPANCY` | Comma list of probes. See the Probes table.                                                                          |
-| `-m, -mutations` | `default`                            | TE.TE header set: `fast`, `default`, or `exhaustive`.                                                                |
-| `-pause`         | `61`                                 | Seconds a PAUSE probe waits before the body.                                                                         |
+Usage:
+  smuggler [flags]
 
-Positional URLs work too. Flags must come first, so `-u` is safer.
+Flags:
+INPUT:
+   -u, -url string      Target URL to test
+   -l, -list string     File containing target URLs, or - for stdin
+   -r, -request string  Raw HTTP request file to reuse its path, cookies, and headers
+   -send                Send the -r request once and print the raw response
+   -h2                  Send the -r request over HTTP/2 frames and print the response
+   -csd string          Print a client-side desync snippet targeting this URL using the -r request as the body
+   -csd-trigger string  Follow-up URL for the --csd snippet, defaults to the target root
 
-### Output
+REQUEST:
+   -path string          Override the request path for every probe
+   -host string          Override the Host header
+   -H, -header string[]  Extra header in 'Name: Value' form
+   -insecure             Skip TLS certificate verification (default true)
+   -timeout int          Per-request network timeout in seconds (default 5)
 
-| Flag             | What it does                           |
-| ---------------- | -------------------------------------- |
-| `-o, -output`    | Append results to a file.              |
-| `-j, -json`      | Print JSON lines. Errors go to stderr. |
-| `-s, -silent`    | Show only `VUL` and `SUS` lines.       |
-| `-nc, -no-color` | Turn off color.                        |
+PROBE:
+   -technique string      Comma list of CL.TE, TE.CL, TE.TE, CL.0, 0.CL, PAUSE, DISCREPANCY, H2.CL, H2.TE, H2.CRLF, H2.TUNNEL (default "CL.TE,TE.CL,TE.TE,CL.0,DISCREPANCY")
+   -m, -mutations string  Transfer-Encoding mutation set: fast, default, exhaustive (default "default")
+   -pause int             Seconds to hold a request open for the PAUSE probe (default 61)
+   -t, -threads int       Number of concurrent targets (default 10)
 
-Exit codes: `0` when the scan ran. `1` for bad flags or when every target failed.
+EXPLOIT:
+   -exploit string                Gated recipe: list, h2-auth, h2-cache, admin-clte, admin-tecl
+   -confirm                       Actually send exploit requests, without it the recipe prints a dry-run plan
+   -force                         Allow exploit recipes to send to hosts outside localhost
+   -admin-path string             Admin panel path used by exploit recipes and tunnel probes (default "/admin")
+   -delete-path string            Delete path, defaults to <admin-path>/delete?username=<delete-user>
+   -delete-user string            User to delete in exploit recipes (default "carlos")
+   -internal-host string          Host header for HTTP/1 admin bypass recipes (default "localhost")
+   -short-path string             Short outer HEAD path used to read a tunnelled response (default "/login")
+   -leak-path string              Reflecting path used by the H2 tunnel leak (default "/")
+   -leak-param string             Form parameter reflected by the leak path (default "search")
+   -leak-length int               Content-Length for the leak header, 0 tries several values
+   -cache-path string             Path to poison in the h2-cache recipe (default "/")
+   -cache-target string           Tunnelled target prefix in the h2-cache recipe (default "/resources?")
+   -xss string                    Reflected XSS payload used by the h2-cache recipe (default "<script>alert(1)</script>")
+   -pad int                       Padding characters appended to the h2-cache tunnelled path (default 8000)
+   -cachebuster string            Optional cachebuster query value for h2-cache
+   -I, -internal-header string[]  Extra internal header for tunnelled requests
+
+OUTPUT:
+   -o, -output string  File path to save results
+   -j, -json           Output results as JSON lines
+   -s, -silent         Show only vulnerable and suspicious results
+   -nc, -no-color      Disable ANSI color output
+```
 
 ## Raw requests
 
 Save a Burp request to a file and pass it with `-r`.
 
-```
+```css
 POST /account/settings HTTP/1.1
 Host: target.com
 Cookie: session=abc123
@@ -315,7 +320,7 @@ H2 probes use raw HEADERS and DATA frames. They try ALPN, then retry without ALP
 
 `lab/` has a two-hop Docker setup. Small Go servers sit on each side. You can switch how each side reads body length, so the bug shows up on purpose.
 
-```
+```bash
 cd lab
 docker compose up -d --build
 ```
@@ -328,7 +333,7 @@ docker compose up -d --build
 | `8083` | Bare CL server                             | Shows the TE.CL single-server limit. |
 | `8084` | Back-end ignores length under `/resources` | CL.0                                 |
 
-```
+```bash
 smuggler -u http://127.0.0.1:8080/ --timeout 2
 smuggler -u http://127.0.0.1:8081/hello --timeout 2
 smuggler -u http://127.0.0.1:8082/ --timeout 2
