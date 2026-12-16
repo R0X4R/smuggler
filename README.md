@@ -1,3 +1,7 @@
+<p align="center">
+  <img src=".github/image/thumbnail.png" alt="smuggler thumbnail">
+</p>
+
 # smuggler
 
 <p align="center">
