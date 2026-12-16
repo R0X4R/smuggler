@@ -316,39 +316,6 @@ Common scenarios and how the tool helps.
 
 H2 probes use raw HEADERS and DATA frames. They try ALPN, then retry without ALPN for hidden HTTP/2 support. If the target has no h2, you get `INC` with the reason.
 
-## Local lab
-
-`lab/` has a two-hop Docker setup. Small Go servers sit on each side. You can switch how each side reads body length, so the bug shows up on purpose.
-
-```bash
-cd lab
-docker compose up -d --build
-```
-
-| Port   | Setup                                      | Good for                             |
-| ------ | ------------------------------------------ | ------------------------------------ |
-| `8080` | CL front-end to TE back-end                | CL.TE                                |
-| `8081` | TE front-end to CL back-end                | TE.CL                                |
-| `8082` | Bare TE server                             | Clean control. Should stay quiet.    |
-| `8083` | Bare CL server                             | Shows the TE.CL single-server limit. |
-| `8084` | Back-end ignores length under `/resources` | CL.0                                 |
-
-```bash
-smuggler -u http://127.0.0.1:8080/ --timeout 2
-smuggler -u http://127.0.0.1:8081/hello --timeout 2
-smuggler -u http://127.0.0.1:8082/ --timeout 2
-smuggler -u http://127.0.0.1:8084/resources/blog.svg --timeout 2 --technique CL.0
-```
-
-| Port   | Expected                                           |
-| ------ | -------------------------------------------------- |
-| `8080` | One `VUL` for CL.TE. `SKP` for TE.CL and TE.TE.    |
-| `8081` | One `VUL` for TE.CL. Clear results stay hidden.    |
-| `8082` | No verdict lines. Just baseline and summary.       |
-| `8084` | `VUL` for CL.0 on `/resources`. Quiet on `/hello`. |
-
-The lab is test scaffolding. It is listed in `.git/info/exclude` and is not committed.
-
 ## Limits
 
 | Limit                                                  | What to do                                                       |
