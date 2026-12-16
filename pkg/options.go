@@ -12,23 +12,25 @@ import (
 
 // Options holds command line configuration for a smuggling scan.
 type Options struct {
-	URL        string
-	List       string
-	Targets    []string
-	Path       string
-	Host       string
-	Headers    goflags.StringSlice
-	Timeout    int
-	Threads    int
-	Technique  string
-	Techniques []string
-	Mutations  string
-	Pause      int
-	OutputFile string
-	JSONOutput bool
-	Silent     bool
-	NoColor    bool
-	Insecure   bool
+	URL         string
+	List        string
+	Targets     []string
+	RequestFile string
+	Send        bool
+	Path        string
+	Host        string
+	Headers     goflags.StringSlice
+	Timeout     int
+	Threads     int
+	Technique   string
+	Techniques  []string
+	Mutations   string
+	Pause       int
+	OutputFile  string
+	JSONOutput  bool
+	Silent      bool
+	NoColor     bool
+	Insecure    bool
 }
 
 // ParseOptions parses CLI flags and ensures valid input configuration.
@@ -47,6 +49,8 @@ func ParseOptions() (*Options, error) {
 	flagSet.CreateGroup("input", "Input",
 		flagSet.StringVarP(&opts.URL, "url", "u", "", "Target URL to test"),
 		flagSet.StringVarP(&opts.List, "list", "l", "", "File containing target URLs, or - for stdin"),
+		flagSet.StringVarP(&opts.RequestFile, "request", "r", "", "Raw HTTP request file to reuse its path, cookies, and headers"),
+		flagSet.BoolVar(&opts.Send, "send", false, "Send the -r request once and print the raw response"),
 	)
 
 	flagSet.CreateGroup("request", "Request",
@@ -58,7 +62,7 @@ func ParseOptions() (*Options, error) {
 	)
 
 	flagSet.CreateGroup("probe", "Probe",
-		flagSet.StringVar(&opts.Technique, "technique", "CL.TE,TE.CL,TE.TE,CL.0", "Comma list of CL.TE, TE.CL, TE.TE, CL.0, 0.CL, PAUSE"),
+		flagSet.StringVar(&opts.Technique, "technique", "CL.TE,TE.CL,TE.TE,CL.0,DISCREPANCY", "Comma list of CL.TE, TE.CL, TE.TE, CL.0, 0.CL, PAUSE, DISCREPANCY"),
 		flagSet.StringVarP(&opts.Mutations, "mutations", "m", "default", "Transfer-Encoding mutation set: fast, default, exhaustive"),
 		flagSet.IntVar(&opts.Pause, "pause", 61, "Seconds to hold a request open for the PAUSE probe"),
 		flagSet.IntVarP(&opts.Threads, "threads", "t", 10, "Number of concurrent targets"),
@@ -75,6 +79,20 @@ func ParseOptions() (*Options, error) {
 		return nil, err
 	}
 	opts.Targets = flagSet.CommandLine.Args()
+
+	if opts.RequestFile != "" {
+		rawURL, rawHeaders, err := ReadRawRequest(opts.RequestFile)
+		if err != nil {
+			return nil, err
+		}
+		if opts.URL == "" {
+			opts.URL = rawURL
+		}
+		opts.Headers = goflags.StringSlice(MergeHeaders(rawHeaders, opts.Headers))
+	}
+	if opts.Send && opts.RequestFile == "" {
+		return nil, fmt.Errorf("-send needs a raw request file passed with -r")
+	}
 
 	for _, h := range opts.Headers {
 		if strings.ContainsAny(h, "\r\n") {
@@ -104,7 +122,7 @@ func ParseOptions() (*Options, error) {
 	}
 
 	if opts.URL == "" && opts.List == "" && len(opts.Targets) == 0 {
-		return nil, fmt.Errorf("target (-u or -l) or piped stdin is required")
+		return nil, fmt.Errorf("target (-u or -l, -r) or piped stdin is required")
 	}
 
 	if opts.List != "" && opts.List != "-" {
@@ -141,7 +159,7 @@ func parseTechniques(raw string) ([]string, error) {
 	for _, item := range strings.Split(raw, ",") {
 		name := strings.ToUpper(strings.TrimSpace(item))
 		switch name {
-		case "CL.TE", "TE.CL", "TE.TE", "CL.0", "PAUSE":
+		case "CL.TE", "TE.CL", "TE.TE", "CL.0", "PAUSE", "DISCREPANCY":
 		case "0.CL":
 			// The symptom is the same as CL.0, so both names run one probe.
 			name = "CL.0"

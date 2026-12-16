@@ -157,6 +157,14 @@ func (d *Detector) Run(techniques []string, level string) ([]pkg.Result, error) 
 		out = append(out, r)
 	}
 
+	if want["DISCREPANCY"] && !hits["DISCREPANCY"] {
+		r := d.discrepancy()
+		if r.Verdict == pkg.Vulnerable || r.Verdict == pkg.Suspicious {
+			hits["DISCREPANCY"] = true
+		}
+		out = append(out, r)
+	}
+
 	// A stack cannot be CL.TE and TE.CL at once, so skip the rest once CL.TE lands.
 	if hits["CL.TE"] {
 		for _, t := range []string{"TE.CL", "TE.TE"} {
@@ -187,6 +195,8 @@ func (d *Detector) Run(techniques []string, level string) ([]pkg.Result, error) 
 			out = append(out, d.quiet("CL.0", "body was not parsed as a request"))
 		case "PAUSE":
 			out = append(out, d.quiet("PAUSE", "the resumed body was not parsed as a request"))
+		case "DISCREPANCY":
+			out = append(out, d.quiet("DISCREPANCY", "no masked header changed the response"))
 		}
 	}
 	return out, nil
@@ -329,6 +339,33 @@ func (d *Detector) pausedExchange(head, body []byte) ([]byte, time.Duration, boo
 	}
 	defer c.Close()
 	return c.ExchangePaused(head, body, d.Pause, d.Timeout)
+}
+
+// discrepancy compares how the chain parses a normal and a masked Host header.
+func (d *Detector) discrepancy() pkg.Result {
+	r := pkg.Result{Target: d.Target.Raw, Technique: "DISCREPANCY", Variant: "masked-host"}
+	code := make(map[string]int)
+	for _, m := range payloads.Masks(d.Target.HostHeader) {
+		resp, _, _, err := d.exchange(payloads.MaskedGet(d.Target, m.Line, d.Headers))
+		if err != nil {
+			r.Verdict, r.Detail = pkg.Inconclusive, err.Error()
+			return r
+		}
+		code[m.Name] = FirstStatus(resp)
+	}
+
+	normal, control := code["normal"], code["control"]
+	for _, name := range []string{"leading-space", "space-colon"} {
+		if c := code[name]; c != 0 && c != normal && c != control {
+			r.Verdict = pkg.Suspicious
+			r.Detail = fmt.Sprintf("a %s Host answered %d, a normal Host answered %d, and a fake header answered %d, so one hop hides the masked header", name, c, normal, control)
+			return r
+		}
+	}
+
+	r.Verdict = pkg.NotVulnerable
+	r.Detail = fmt.Sprintf("normal %d, leading space %d, space before colon %d, fake header %d", normal, code["leading-space"], code["space-colon"], control)
+	return r
 }
 
 func unexpected(codes []int, ctrl []int) []int {

@@ -40,6 +40,10 @@ func run() error {
 		defer pkg.CloseOutput()
 	}
 
+	if opts.Send {
+		return lib.SendRaw(opts)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
